@@ -1,0 +1,19 @@
+[project]
+name = "zhisu-server"
+version = "0.1.0"
+description = "智宿 —— AI + 宿舍综合管理系统后端"
+requires-python = ">=3.14"
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py314"
+
+[tool.ruff.lint]
+select = ["E", "F", "I"]
+
+[tool.black]
+line-length = 100

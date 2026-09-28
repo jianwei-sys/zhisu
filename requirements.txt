@@ -1,0 +1,41 @@
+# 智宿后端依赖清单 —— 按分组分批安装，不要一次全装
+# 已在 Python 3.14.2 / Windows 上验证过 wheel 可用性（greenlet / sqlalchemy 均有 cp314 预编译包）
+#
+# 用法示例（先激活 venv）：
+#   pip install -r requirements.txt            # 全装（不推荐，出问题不好定位）
+#   或按下面分组手动分段复制安装
+
+# ---- 第一批：Web 底座（已装 fastapi / uvicorn 基础版，需补 uvicorn[standard]）----
+fastapi==0.141.1
+uvicorn[standard]==0.54.0
+pydantic-settings
+python-multipart
+
+# ---- 第二批：数据层 ----
+sqlalchemy[asyncio]
+aiomysql
+alembic
+redis
+
+# ---- 第三批：认证 ----
+# bcrypt 必须钉 4.0.1：>=4.1 会让 passlib 抛 "module 'bcrypt' has no attribute '__about__'"
+python-jose[cryptography]
+passlib
+bcrypt==4.0.1
+
+# ---- 第四批：AI（M5 阶段再装，现在装只会扩大排查范围）----
+# 已知风险：faiss-cpu 未必有 cp314 wheel，届时改用 Chroma 或调整向量方案
+# langchain
+# langchain-community
+# langgraph
+# faiss-cpu
+# tiktoken
+# pymupdf
+# python-docx
+
+# ---- 第五批：工程化 ----
+pytest
+pytest-asyncio
+httpx
+ruff
+black

@@ -1,0 +1,39 @@
+# 虚拟环境（Git 不会自动忽略 venv/，必须显式声明）
+venv/
+.venv/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+*.egg
+dist/
+build/
+
+# 环境变量（含密钥，绝不入库）
+.env
+.env.local
+
+# 数据库
+*.db
+*.sqlite3
+
+# 运行时产物：目录入库，内容不入库
+data/*
+!data/.gitkeep
+uploads/*
+!uploads/.gitkeep
+
+# 测试与工具缓存
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+htmlcov/
+.coverage
+coverage.xml
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
