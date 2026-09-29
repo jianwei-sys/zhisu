@@ -14,6 +14,10 @@ python-multipart
 # ---- 第二批：数据层 ----
 sqlalchemy[asyncio]
 aiomysql
+# cryptography：MySQL 9.x 默认 caching_sha2_password，PyMySQL/aiomysql 做完整认证时
+# 必须用它做 RSA 公钥加密，缺了会直接抛
+# RuntimeError: 'cryptography' package is required for sha256_password or caching_sha2_password auth methods
+cryptography
 alembic
 redis
 

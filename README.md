@@ -84,14 +84,27 @@ pip install -r requirements.txt
 cp .env.example .env
 ```
 
-编辑 `.env`，**至少**完成两件事：
+编辑 `.env`，**至少**完成三件事：
 
-- 填写 `MYSQL_PASSWORD`（本机 `zhisu` 库账号密码）；
+- 确认 `MYSQL_USER` / `MYSQL_PASSWORD`。本机 MySQL 9.7 实测**只有 `root` 账号**（不存在 `zhisu` 账号），因此默认填 `MYSQL_USER=root` + 你的 root 密码。
+  若想用最小权限的专用账号，先用 root 执行：
+
+  ```sql
+  CREATE USER 'zhisu'@'localhost' IDENTIFIED BY '你的密码';
+  GRANT ALL PRIVILEGES ON zhisu.* TO 'zhisu'@'localhost';
+  FLUSH PRIVILEGES;
+  ```
+
+  再把 `.env` 的 `MYSQL_USER` 改回 `zhisu`。
 - 将 `JWT_SECRET` 从占位值改为随机字符串（长度 >= 32）：
 
   ```bash
   python -c "import secrets; print(secrets.token_urlsafe(48))"
   ```
+
+> **MySQL 9.x 必装 `cryptography`**：MySQL 9 默认 `caching_sha2_password`，PyMySQL/aiomysql 做完整认证时要用它做 RSA 公钥加密。缺了会抛
+> `RuntimeError: 'cryptography' package is required for sha256_password or caching_sha2_password auth methods`。
+> `requirements.txt` 数据层分组已包含，若单独排查可直接 `pip install cryptography`。
 
 ### 4. 启动 Redis（Docker）
 
@@ -119,7 +132,17 @@ uvicorn app.main:app --reload --port 8000
 ### 6. 验证
 
 - Redis 连通：容器内执行 `redis-cli -a 123456 ping` 应返回 `PONG`；
-- 应用启动日志无 SQLAlchemy / Redis 连接报错即视为就绪。
+- 应用启动日志应出现 `✅ Redis 已连接` / `✅ MySQL 已连接`（`echo=dev` 时还会打印 SQLAlchemy 的 SQL 日志，属正常）；
+- `GET /health` 应返回 `{"status":"ok","app_env":"dev"}`。
+
+> **重启电脑后 Redis 会掉线**：Docker Desktop 的守护进程不随系统自启，容器会变成 `Exited`，
+> 表现是应用启动时打印 `❌ Redis 连接失败: Connection refused`。
+> 排查与恢复：
+>
+> ```bash
+> docker ps -a --filter name=redis      # 看 STATUS 是否 Exited
+> docker start redis                    # 重新拉起已存在的容器（无需重新 run）
+> ```
 
 ## 配置项说明（`.env`）
 
@@ -127,7 +150,7 @@ uvicorn app.main:app --reload --port 8000
 | --- | --- | --- |
 | `APP_ENV` | 运行环境 | `dev` |
 | `MYSQL_HOST` / `MYSQL_PORT` | MySQL 地址 | `127.0.0.1` / `3306` |
-| `MYSQL_USER` / `MYSQL_PASSWORD` | 库账号（建议非 root） | `zhisu` / 你的密码 |
+| `MYSQL_USER` / `MYSQL_PASSWORD` | 库账号 | `root` / 你的密码（本机实测只有 root；可另建 `zhisu` 专用账号） |
 | `MYSQL_DB` | 数据库名 | `zhisu` |
 | `REDIS_DSN` | Redis 连接串 | `redis://:123456@127.0.0.1:6379/0` |
 | `JWT_SECRET` | JWT 签名密钥（>= 32 位随机串） | 占位，必须修改 |
