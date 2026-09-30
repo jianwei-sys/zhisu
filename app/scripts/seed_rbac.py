@@ -1,0 +1,131 @@
+import asyncio
+
+from sqlalchemy import delete, select
+
+from app.db.session import SessionLocal, engine
+from app.models.system import (
+    SysPermission,
+    SysRole,
+    SysRolePermission,
+    SysUser,
+    SysUserRole,
+)
+
+DEFAULT_ROLES = (
+    ("admin", "超级管理员", 5, "拥有系统全部权限"),
+    ("teacher", "教师", 3, "查看本院数据"),
+    ("student", "学生", 1, "仅查看本人数据"),
+    ("dorm_manager", "宿舍管理员", 4, "查看管辖楼栋数据"),
+)
+
+DEFAULT_PERMISSIONS = (
+    ("sys:role:view", "查看角色", "sys"),
+    ("sys:role:manage", "管理角色", "sys"),
+    ("sys:user:manage", "管理用户", "sys"),
+    ("sys:perm:view", "查看权限", "sys"),
+    ("dorm:building:read", "查看楼栋", "dorm"),
+    ("dorm:room:read", "查看房间", "dorm"),
+    ("dorm:room:write", "维护房间", "dorm"),
+    ("dorm:assignment:manage", "管理住宿分配", "dorm"),
+    ("ticket:read", "查看工单", "ticket"),
+    ("ticket:approve", "审批工单", "ticket"),
+    ("ticket:manage", "管理工单", "ticket"),
+    ("utility:read", "查看水电", "utility"),
+    ("utility:manage", "管理水电", "utility"),
+    ("msg:read", "查看消息", "msg"),
+    ("msg:send", "发送消息", "msg"),
+    ("kb:read", "查看知识库", "kb"),
+    ("kb:manage", "管理知识库", "kb"),
+    ("ai:chat", "使用 AI 对话", "ai"),
+)
+
+
+async def seed_rbac() -> None:
+    """幂等初始化默认角色、权限及管理员绑定。"""
+    async with SessionLocal() as db:
+        created_roles = 0
+        roles: dict[str, SysRole] = {}
+        for role_code, role_name, data_scope, description in DEFAULT_ROLES:
+            role = await db.scalar(select(SysRole).where(SysRole.role_code == role_code))
+            if role is None:
+                role = SysRole(
+                    role_code=role_code,
+                    role_name=role_name,
+                    data_scope=data_scope,
+                    description=description,
+                    status=1,
+                )
+                db.add(role)
+                await db.flush()
+                created_roles += 1
+            roles[role_code] = role
+
+        created_permissions = 0
+        permissions: list[SysPermission] = []
+        for perm_code, perm_name, module in DEFAULT_PERMISSIONS:
+            permission = await db.scalar(
+                select(SysPermission).where(SysPermission.perm_code == perm_code)
+            )
+            if permission is None:
+                permission = SysPermission(
+                    perm_code=perm_code,
+                    perm_name=perm_name,
+                    module=module,
+                    perm_type=2,
+                    parent_id=0,
+                    sort=len(permissions),
+                )
+                db.add(permission)
+                await db.flush()
+                created_permissions += 1
+            permissions.append(permission)
+
+        admin_role = roles["admin"]
+        await db.execute(
+            delete(SysRolePermission).where(SysRolePermission.role_id == admin_role.id)
+        )
+        db.add_all(
+            [
+                SysRolePermission(role_id=admin_role.id, perm_id=permission.id)
+                for permission in permissions
+            ]
+        )
+
+        admin = await db.scalar(
+            select(SysUser).where(
+                SysUser.username == "admin",
+                SysUser.is_deleted.is_(False),
+            )
+        )
+        admin_bound = False
+        if admin is None:
+            print("警告：admin 用户不存在，已跳过管理员角色绑定")
+        else:
+            binding = await db.scalar(
+                select(SysUserRole).where(
+                    SysUserRole.user_id == admin.id,
+                    SysUserRole.role_id == admin_role.id,
+                )
+            )
+            if binding is None:
+                db.add(SysUserRole(user_id=admin.id, role_id=admin_role.id))
+            admin_bound = True
+
+        await db.commit()
+        print(
+            "RBAC 初始化完成："
+            f"新增角色 {created_roles} 个，新增权限 {created_permissions} 个，"
+            f"管理员权限 {len(permissions)} 个，"
+            f"admin 角色绑定{'完成' if admin_bound else '跳过'}"
+        )
+
+
+async def main() -> None:
+    try:
+        await seed_rbac()
+    finally:
+        await engine.dispose()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

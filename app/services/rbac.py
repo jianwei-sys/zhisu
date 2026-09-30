@@ -1,0 +1,141 @@
+import logging
+from dataclasses import dataclass, field
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+
+from app.models.dorm import DormAssignment, DormBuilding, DormRoom
+from app.models.org import StudentProfile, TeacherProfile
+from app.models.system import (
+    SysPermission,
+    SysRole,
+    SysRolePermission,
+    SysUser,
+    SysUserRole,
+)
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class ScopeContext:
+    """当前用户的数据可见范围，供业务查询构造过滤条件。"""
+
+    scope: int
+    user_id: int | None = None
+    class_id: int | None = None
+    college_id: int | None = None
+    building_ids: list[int] = field(default_factory=list)
+
+
+async def _get_user_with_roles(user_id: int, db: AsyncSession) -> SysUser | None:
+    stmt = (
+        select(SysUser)
+        .options(selectinload(SysUser.roles))
+        .where(SysUser.id == user_id)
+    )
+    return (await db.execute(stmt)).scalar_one_or_none()
+
+
+async def get_user_permission_codes(user_id: int, db: AsyncSession) -> set[str]:
+    """查询用户的全部权限码；管理员角色直接获得通配权限。"""
+    role_stmt = (
+        select(SysRole.role_code)
+        .join(SysUserRole, SysUserRole.role_id == SysRole.id)
+        .where(
+            SysUserRole.user_id == user_id,
+            SysRole.is_deleted.is_(False),
+            SysRole.status == 1,
+        )
+    )
+    role_codes = set((await db.scalars(role_stmt)).all())
+    if "admin" in role_codes:
+        return {"*"}
+
+    permission_stmt = (
+        select(SysPermission.perm_code)
+        .join(SysRolePermission, SysRolePermission.perm_id == SysPermission.id)
+        .join(SysUserRole, SysUserRole.role_id == SysRolePermission.role_id)
+        .join(SysRole, SysRole.id == SysUserRole.role_id)
+        .where(
+            SysUserRole.user_id == user_id,
+            SysRole.is_deleted.is_(False),
+            SysRole.status == 1,
+            SysPermission.is_deleted.is_(False),
+        )
+        .distinct()
+    )
+    return set((await db.scalars(permission_stmt)).all())
+
+
+async def get_user_scope(user: SysUser, db: AsyncSession) -> int:
+    """返回用户所有有效角色中数值最大的 data_scope。"""
+    user_with_roles = await _get_user_with_roles(user.id, db)
+    if not user_with_roles:
+        return 1
+
+    scopes = [
+        role.data_scope
+        for role in user_with_roles.roles
+        if not role.is_deleted and role.status == 1
+    ]
+    return max(scopes, default=1)
+
+
+async def resolve_data_scope(user: SysUser, db: AsyncSession) -> ScopeContext:
+    """把角色数据范围解析为业务层可直接消费的范围上下文。"""
+    scope = await get_user_scope(user, db)
+    if scope == 5:
+        return ScopeContext(scope=scope)
+
+    if scope == 4:
+        building_stmt = (
+            select(DormBuilding.id)
+            .join(DormRoom, DormRoom.building_id == DormBuilding.id)
+            .join(DormAssignment, DormAssignment.room_id == DormRoom.id)
+            .where(
+                DormAssignment.student_id == user.id,
+                DormAssignment.status == 1,
+                DormAssignment.is_deleted.is_(False),
+                DormRoom.is_deleted.is_(False),
+                DormBuilding.is_deleted.is_(False),
+            )
+            .distinct()
+        )
+        building_ids = list((await db.scalars(building_stmt)).all())
+        if building_ids:
+            return ScopeContext(scope=scope, building_ids=building_ids)
+        logger.warning("用户 %s 无可解析的楼栋范围，已退化为本人范围", user.id)
+        return ScopeContext(scope=1, user_id=user.id)
+
+    if scope in (2, 3):
+        student_stmt = select(StudentProfile).where(
+            StudentProfile.user_id == user.id,
+            StudentProfile.is_deleted.is_(False),
+        )
+        student = (await db.execute(student_stmt)).scalar_one_or_none()
+        if student and (student.class_id is not None or student.college_id is not None):
+            return ScopeContext(
+                scope=scope,
+                class_id=student.class_id,
+                college_id=student.college_id,
+            )
+
+        teacher_stmt = select(TeacherProfile).where(
+            TeacherProfile.user_id == user.id,
+            TeacherProfile.is_deleted.is_(False),
+        )
+        teacher = (await db.execute(teacher_stmt)).scalar_one_or_none()
+        if teacher and teacher.college_id is not None:
+            return ScopeContext(scope=scope, college_id=teacher.college_id)
+
+        logger.warning("用户 %s 无可解析的班级或学院范围，已退化为本人范围", user.id)
+        return ScopeContext(scope=1, user_id=user.id)
+
+    return ScopeContext(scope=1, user_id=user.id)
+
+
+def has_any(codes: set[str], required: tuple[str, ...]) -> bool:
+    """判断权限集合是否包含所有声明的权限码。"""
+    return codes == {"*"} or set(required).issubset(codes)

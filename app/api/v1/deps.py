@@ -1,3 +1,5 @@
+from collections.abc import Callable
+
 from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -6,6 +8,7 @@ from app.db.redis import redis
 from app.db.session import get_db
 from app.models.system import SysUser
 from app.services.auth import decode_token
+from app.services.rbac import get_user_permission_codes
 
 oauth2 = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login")
 
@@ -57,3 +60,23 @@ async def get_current_user(
             detail="用户不存在或已禁用",
         )
     return user
+
+
+def require_permissions(*required: str) -> Callable:
+    """路由依赖工厂：声明该接口需要的权限码，缺一则 403。"""
+
+    async def checker(
+        user: SysUser = Depends(get_current_user),
+        db: AsyncSession = Depends(get_db),
+    ) -> SysUser:
+        codes = await get_user_permission_codes(user.id, db)
+        if codes == {"*"}:
+            return user
+        if not set(required).issubset(codes):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"缺少所需权限: {sorted(required)}",
+            )
+        return user
+
+    return checker
