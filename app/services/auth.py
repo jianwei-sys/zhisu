@@ -15,6 +15,7 @@ from app.models.system import SysLoginLog, SysUser
 from app.schemas.auth import TokenRes
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+DUMMY_PASSWORD_HASH = "$2b$12$C6UzMDM.H6dfI/f/IKcEe.6mK9nZ0H1YQJ5K5xR4P4n7E2M7yJ6Xi"
 
 
 def create_access_token(user: SysUser) -> str:
@@ -71,13 +72,18 @@ async def authenticate(
     ip: str | None,
 ) -> SysUser:
     now = datetime.now()
-    stmt = select(SysUser).where(
-        SysUser.username == username,
-        SysUser.is_deleted.is_(False),
+    stmt = (
+        select(SysUser)
+        .where(
+            SysUser.username == username,
+            SysUser.is_deleted.is_(False),
+        )
+        .with_for_update()
     )
     user = (await db.execute(stmt)).scalar_one_or_none()
 
     if not user:
+        pwd_context.verify(password, DUMMY_PASSWORD_HASH)
         db.add(_login_log(None, username, ip, 0, "用户名或密码错误"))
         await db.commit()
         raise HTTPException(
@@ -150,16 +156,16 @@ async def rotate_refresh(refresh_token: str, db: AsyncSession) -> TokenRes:
             detail="无效的刷新凭证",
         )
 
-    refresh_key = f"auth:refresh:{jti}"
-    stored_user_id = await redis.get(refresh_key)
-    if stored_user_id is None or stored_user_id != str(sub):
+    try:
+        user_id = int(sub)
+    except (TypeError, ValueError) as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="刷新凭证已失效",
-        )
+            detail="无效的刷新凭证",
+        ) from exc
 
     stmt = select(SysUser).where(
-        SysUser.id == int(sub),
+        SysUser.id == user_id,
         SysUser.is_deleted.is_(False),
     )
     user = (await db.execute(stmt)).scalar_one_or_none()
@@ -169,7 +175,14 @@ async def rotate_refresh(refresh_token: str, db: AsyncSession) -> TokenRes:
             detail="用户不存在或已禁用",
         )
 
-    await redis.delete(refresh_key)
+    refresh_key = f"auth:refresh:{jti}"
+    stored_user_id = await redis.getdel(refresh_key)
+    if stored_user_id is None or stored_user_id != str(user_id):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="刷新凭证已失效",
+        )
+
     return await issue_token_pair(user)
 
 

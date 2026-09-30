@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -68,10 +68,40 @@ async def assign_perm_to_role(
     db: AsyncSession = Depends(get_db),
 ):
     """覆盖指定角色的权限绑定。"""
+    role = await db.scalar(
+        select(SysRole).where(
+            SysRole.id == role_id,
+            SysRole.is_deleted.is_(False),
+            SysRole.status == 1,
+        )
+    )
+    if role is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "角色不存在或已停用")
+
+    perm_ids = list(dict.fromkeys(req.perm_ids))
+    if any(perm_id <= 0 for perm_id in perm_ids):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "权限 ID 必须为正整数")
+    if perm_ids:
+        valid_perm_ids = set(
+            (
+                await db.scalars(
+                    select(SysPermission.id).where(
+                        SysPermission.id.in_(perm_ids),
+                        SysPermission.is_deleted.is_(False),
+                    )
+                )
+            ).all()
+        )
+        missing_perm_ids = sorted(set(perm_ids) - valid_perm_ids)
+        if missing_perm_ids:
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                f"权限不存在或已删除: {missing_perm_ids}",
+            )
+
     await db.execute(
         delete(SysRolePermission).where(SysRolePermission.role_id == role_id)
     )
-    perm_ids = list(dict.fromkeys(req.perm_ids))
     db.add_all(
         [SysRolePermission(role_id=role_id, perm_id=perm_id) for perm_id in perm_ids]
     )
@@ -87,8 +117,39 @@ async def assign_role_to_user(
     db: AsyncSession = Depends(get_db),
 ):
     """覆盖指定用户的角色绑定。"""
-    await db.execute(delete(SysUserRole).where(SysUserRole.user_id == user_id))
+    user = await db.scalar(
+        select(SysUser).where(
+            SysUser.id == user_id,
+            SysUser.is_deleted.is_(False),
+            SysUser.status == 1,
+        )
+    )
+    if user is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "用户不存在或已停用")
+
     role_ids = list(dict.fromkeys(req.role_ids))
+    if any(role_id <= 0 for role_id in role_ids):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "角色 ID 必须为正整数")
+    if role_ids:
+        valid_role_ids = set(
+            (
+                await db.scalars(
+                    select(SysRole.id).where(
+                        SysRole.id.in_(role_ids),
+                        SysRole.is_deleted.is_(False),
+                        SysRole.status == 1,
+                    )
+                )
+            ).all()
+        )
+        missing_role_ids = sorted(set(role_ids) - valid_role_ids)
+        if missing_role_ids:
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                f"角色不存在、已删除或已停用: {missing_role_ids}",
+            )
+
+    await db.execute(delete(SysUserRole).where(SysUserRole.user_id == user_id))
     db.add_all([SysUserRole(user_id=user_id, role_id=role_id) for role_id in role_ids])
     await db.commit()
     return {"msg": "ok"}

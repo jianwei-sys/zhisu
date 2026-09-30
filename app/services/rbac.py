@@ -90,7 +90,8 @@ async def resolve_data_scope(user: SysUser, db: AsyncSession) -> ScopeContext:
         return ScopeContext(scope=scope)
 
     if scope == 4:
-        building_stmt = (
+        building_ids: set[int] = set()
+        assign_stmt = (
             select(DormBuilding.id)
             .join(DormRoom, DormRoom.building_id == DormBuilding.id)
             .join(DormAssignment, DormAssignment.room_id == DormRoom.id)
@@ -103,9 +104,14 @@ async def resolve_data_scope(user: SysUser, db: AsyncSession) -> ScopeContext:
             )
             .distinct()
         )
-        building_ids = list((await db.scalars(building_stmt)).all())
+        building_ids |= set((await db.scalars(assign_stmt)).all())
+        manager_stmt = select(DormBuilding.id).where(
+            DormBuilding.manager_id == user.id,
+            DormBuilding.is_deleted.is_(False),
+        )
+        building_ids |= set((await db.scalars(manager_stmt)).all())
         if building_ids:
-            return ScopeContext(scope=scope, building_ids=building_ids)
+            return ScopeContext(scope=scope, building_ids=sorted(building_ids))
         logger.warning("用户 %s 无可解析的楼栋范围，已退化为本人范围", user.id)
         return ScopeContext(scope=1, user_id=user.id)
 

@@ -30,7 +30,7 @@ zhisu-client-core/
 │   ├── ws/                   # WebSocket 通道
 │   ├── tasks/                # 后台任务 / 定时任务
 │   └── ai/                   # AI 能力集成（规划中）
-├── alembic/                  # 数据库迁移（versions/ 已建，迁移待生成）
+├── migrations/               # Alembic 数据库迁移
 ├── docker/
 │   └── docker-compose.yml    # Redis 服务定义
 ├── tests/                    # 测试（pytest）
@@ -109,8 +109,8 @@ cp .env.example .env
 ### 4. 启动 Redis（Docker）
 
 ```bash
-# 方式一：直接运行（口令需与 .env 的 REDIS_DSN 保持一致，默认 123456）
-docker run -d --name redis -p 6379:6379 redis:7-alpine redis-server --requirepass 123456
+# 方式一：使用项目 Compose 配置
+docker compose -f docker/docker-compose.yml up -d redis
 
 # 方式二：使用 compose（口令以 docker/docker-compose.yml 为准）
 docker compose -f docker/docker-compose.yml up -d
@@ -131,9 +131,9 @@ uvicorn app.main:app --reload --port 8000
 
 ### 6. 验证
 
-- Redis 连通：容器内执行 `redis-cli -a 123456 ping` 应返回 `PONG`；
+- Redis 连通：容器内执行 `redis-cli -a 'Zhisu@Redis2026' ping` 应返回 `PONG`；
 - 应用启动日志应出现 `✅ Redis 已连接` / `✅ MySQL 已连接`（`echo=dev` 时还会打印 SQLAlchemy 的 SQL 日志，属正常）；
-- `GET /health` 应返回 `{"status":"ok","app_env":"dev"}`。
+- `GET /health` 应返回 `status=ok`，并且 `checks.mysql`、`checks.redis` 均为 `true`。
 
 > **重启电脑后 Redis 会掉线**：Docker Desktop 的守护进程不随系统自启，容器会变成 `Exited`，
 > 表现是应用启动时打印 `❌ Redis 连接失败: Connection refused`。
@@ -149,10 +149,11 @@ uvicorn app.main:app --reload --port 8000
 | 变量 | 说明 | 默认 / 示例 |
 | --- | --- | --- |
 | `APP_ENV` | 运行环境 | `dev` |
+| `CORS_ORIGINS` | 允许的前端来源，多个值用逗号分隔 | 开发环境 `*`；生产环境必须显式配置 |
 | `MYSQL_HOST` / `MYSQL_PORT` | MySQL 地址 | `127.0.0.1` / `3306` |
 | `MYSQL_USER` / `MYSQL_PASSWORD` | 库账号 | `root` / 你的密码（本机实测只有 root；可另建 `zhisu` 专用账号） |
 | `MYSQL_DB` | 数据库名 | `zhisu` |
-| `REDIS_DSN` | Redis 连接串 | `redis://:123456@127.0.0.1:6379/0` |
+| `REDIS_DSN` | Redis 连接串（特殊字符需 URL 编码） | `redis://:Zhisu%40Redis2026@127.0.0.1:6379/0` |
 | `JWT_SECRET` | JWT 签名密钥（>= 32 位随机串） | 占位，必须修改 |
 | `JWT_ALG` | 签名算法 | `HS256` |
 | `JWT_ACCESS_TTL` | Access Token 有效期（秒） | `900`（15 分钟） |
@@ -178,7 +179,7 @@ ORM 模型位于 `app/models/`，按**业务域**划分为 9 个文件（外加 
 
 所有表统一继承 `app/models/base.py` 的 `Base`，并混用审计 Mixin（`CreateMixin` / `UpdateMixin` / `TimestampMixin` / `SoftDeleteMixin`），即每张表默认带 `create_by` / `create_time` / `update_by` / `update_time` / `is_deleted` 等审计字段，并采用逻辑删除。
 
-> **数据库初始化状态**：开发阶段 38 张表已在 `zhisu` 库建立（通过 MySQL 客户端执行建表脚本）。`alembic/` 目录已就位（`versions/` 当前为空），结构演进后续通过 `alembic revision --autogenerate` 管理。
+> **数据库初始化状态**：现有 38 张表早于迁移基线建立，`0001_initial` 仅用于标记历史库。当前 ORM 与历史库仍存在索引、外键和字段差异；新库初始化与后续迁移必须先完成人工结构对齐，不能直接执行自动生成结果。
 
 ## 认证设计
 
@@ -226,9 +227,9 @@ api/  (路由) → services/ (业务) → repositories/ (数据访问) → model
 
 - [x] 项目脚手架与分层结构
 - [x] 38 张表 ORM 模型
-- [ ] 认证模块（双 Token：schemas / services / api）
-- [ ] 各业务域 CRUD 接口（system / org / dorm / ticket / utility / message）
-- [ ] Alembic 迁移初始化与首版 migration
+- [x] 认证模块（双 Token：schemas / services / api）
+- [ ] 各业务域 CRUD 接口（宿舍域已完成，其余待实现）
+- [ ] 补全可重建数据库的 Alembic 基线并对齐历史库
 - [ ] AI 模块（LangChain / LangGraph / 向量检索，M5 阶段）
 - [ ] WebSocket 实时通道（ws/）
 - [ ] 前端 React 对接（独立仓库）
@@ -249,4 +250,4 @@ A：确认 `.env` 用组件式填写账号（不要手写整串 DSN，特殊字�
 
 **Q：Alembic 迁移怎么开始？**
 
-A：当前 `alembic/versions/` 为空，需先补全 `alembic.ini` 与 `env.py` 指向 `app.models` 的 `Base.metadata`，再执行 `alembic revision --autogenerate -m "init"` 生成首版迁移。
+A：当前 `0001_initial` 是历史库的空基线，不能创建新库。已有历史库也不要直接执行自动生成迁移；应先运行 `alembic check`，逐项人工核对索引、外键和字段差异。

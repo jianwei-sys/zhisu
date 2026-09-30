@@ -1,6 +1,6 @@
 import asyncio
 
-from sqlalchemy import delete, select
+from sqlalchemy import select
 
 from app.db.session import SessionLocal, engine
 from app.models.system import (
@@ -24,6 +24,7 @@ DEFAULT_PERMISSIONS = (
     ("sys:user:manage", "管理用户", "sys"),
     ("sys:perm:view", "查看权限", "sys"),
     ("dorm:building:read", "查看楼栋", "dorm"),
+    ("dorm:building:write", "维护楼栋", "dorm"),
     ("dorm:room:read", "查看房间", "dorm"),
     ("dorm:room:write", "维护房间", "dorm"),
     ("dorm:assignment:manage", "管理住宿分配", "dorm"),
@@ -38,6 +39,14 @@ DEFAULT_PERMISSIONS = (
     ("kb:manage", "管理知识库", "kb"),
     ("ai:chat", "使用 AI 对话", "ai"),
 )
+
+DORM_MANAGER_PERMISSIONS = {
+    "dorm:building:read",
+    "dorm:building:write",
+    "dorm:room:read",
+    "dorm:room:write",
+    "dorm:assignment:manage",
+}
 
 
 async def seed_rbac() -> None:
@@ -58,6 +67,12 @@ async def seed_rbac() -> None:
                 db.add(role)
                 await db.flush()
                 created_roles += 1
+            else:
+                role.role_name = role_name
+                role.data_scope = data_scope
+                role.description = description
+                role.status = 1
+                role.is_deleted = False
             roles[role_code] = role
 
         created_permissions = 0
@@ -78,18 +93,48 @@ async def seed_rbac() -> None:
                 db.add(permission)
                 await db.flush()
                 created_permissions += 1
+            else:
+                permission.perm_name = perm_name
+                permission.module = module
+                permission.perm_type = 2
+                permission.is_deleted = False
             permissions.append(permission)
 
         admin_role = roles["admin"]
-        await db.execute(
-            delete(SysRolePermission).where(SysRolePermission.role_id == admin_role.id)
+        existing_admin_perm_ids = set(
+            (
+                await db.scalars(
+                    select(SysRolePermission.perm_id).where(
+                        SysRolePermission.role_id == admin_role.id
+                    )
+                )
+            ).all()
         )
-        db.add_all(
-            [
-                SysRolePermission(role_id=admin_role.id, perm_id=permission.id)
-                for permission in permissions
-            ]
+        db.add_all([
+            SysRolePermission(role_id=admin_role.id, perm_id=permission.id)
+            for permission in permissions
+            if permission.id not in existing_admin_perm_ids
+        ])
+
+        dorm_manager_role = roles["dorm_manager"]
+        dorm_permission_ids = {
+            permission.id
+            for permission in permissions
+            if permission.perm_code in DORM_MANAGER_PERMISSIONS
+        }
+        existing_dorm_perm_ids = set(
+            (
+                await db.scalars(
+                    select(SysRolePermission.perm_id).where(
+                        SysRolePermission.role_id == dorm_manager_role.id
+                    )
+                )
+            ).all()
         )
+        db.add_all([
+            SysRolePermission(role_id=dorm_manager_role.id, perm_id=perm_id)
+            for perm_id in dorm_permission_ids - existing_dorm_perm_ids
+        ])
 
         admin = await db.scalar(
             select(SysUser).where(

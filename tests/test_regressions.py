@@ -1,0 +1,150 @@
+import asyncio
+import unittest
+from unittest.mock import AsyncMock, MagicMock, patch
+
+from fastapi import HTTPException
+from pydantic import ValidationError
+
+from app.api.v1.rbac import assign_perm_to_role, assign_role_to_user
+from app.models.base import Base
+from app.models.system import SysUser
+from app.schemas.auth import LoginReq
+from app.schemas.dorm import DormBuildingCreate, DormRoomCreate, DormRoomUpdate
+from app.schemas.rbac import AssignPermReq, AssignRoleReq
+from app.services.auth import rotate_refresh
+from app.services.dorm import create_room, update_room
+from app.services.rbac import ScopeContext
+
+
+class ScalarResult:
+    def __init__(self, value):
+        self.value = value
+
+    def scalar_one_or_none(self):
+        return self.value
+
+
+class AuthRegressionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_refresh_token_is_consumed_only_once(self):
+        user = SysUser(id=1, username="admin", password_hash="hash", status=1)
+        db = AsyncMock()
+        db.execute.return_value = ScalarResult(user)
+
+        with (
+            patch(
+                "app.services.auth.decode_token",
+                return_value={"type": "refresh", "jti": "token-id", "sub": "1"},
+            ),
+            patch(
+                "app.services.auth.redis.getdel",
+                new=AsyncMock(side_effect=["1", None]),
+            ) as getdel,
+            patch(
+                "app.services.auth.issue_token_pair",
+                new=AsyncMock(return_value="new-token-pair"),
+            ) as issue_token_pair,
+        ):
+            results = await asyncio.gather(
+                rotate_refresh("token", db),
+                rotate_refresh("token", db),
+                return_exceptions=True,
+            )
+
+        self.assertEqual(results.count("new-token-pair"), 1)
+        self.assertEqual(sum(isinstance(result, HTTPException) for result in results), 1)
+        self.assertEqual(getdel.await_count, 2)
+        issue_token_pair.assert_awaited_once_with(user)
+
+
+class RbacRegressionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_invalid_role_does_not_delete_existing_permissions(self):
+        db = AsyncMock()
+        db.scalar.return_value = None
+
+        with self.assertRaises(HTTPException) as context:
+            await assign_perm_to_role(999, AssignPermReq(perm_ids=[1]), None, db)
+
+        self.assertEqual(context.exception.status_code, 404)
+        db.execute.assert_not_awaited()
+        db.commit.assert_not_awaited()
+
+    async def test_invalid_user_does_not_delete_existing_roles(self):
+        db = AsyncMock()
+        db.scalar.return_value = None
+
+        with self.assertRaises(HTTPException) as context:
+            await assign_role_to_user(999, AssignRoleReq(role_ids=[1]), None, db)
+
+        self.assertEqual(context.exception.status_code, 404)
+        db.execute.assert_not_awaited()
+        db.commit.assert_not_awaited()
+
+
+class DormRegressionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_explicit_null_bed_total_is_rejected_before_flush(self):
+        db = MagicMock()
+        db.flush = AsyncMock()
+        room = MagicMock(id=1, building_id=1)
+
+        with patch("app.services.dorm.get_room", new=AsyncMock(return_value=room)):
+            with self.assertRaises(HTTPException) as context:
+                await update_room(
+                    db,
+                    room_id=1,
+                    req=DormRoomUpdate(bed_total=None),
+                    scope=ScopeContext(scope=5),
+                )
+
+        self.assertEqual(context.exception.status_code, 400)
+        db.flush.assert_not_awaited()
+
+    async def test_create_room_commits_room_and_statistics_once(self):
+        db = MagicMock()
+        db.flush = AsyncMock()
+        db.commit = AsyncMock()
+        db.refresh = AsyncMock()
+        request = DormRoomCreate(building_id=1, room_no="101", bed_total=4)
+
+        with (
+            patch("app.services.dorm.get_building", new=AsyncMock()),
+            patch("app.services.dorm._recalc_building_stats", new=AsyncMock()) as recalc,
+        ):
+            await create_room(db, request, ScopeContext(scope=5))
+
+        db.flush.assert_awaited_once()
+        db.commit.assert_awaited_once()
+        recalc.assert_awaited_once_with(db, 1)
+
+
+class SchemaRegressionTests(unittest.TestCase):
+    def test_auth_rejects_database_and_bcrypt_overflow(self):
+        with self.assertRaises(ValidationError):
+            LoginReq(username="u" * 65, password="password")
+        with self.assertRaises(ValidationError):
+            LoginReq(username="user", password="\u5bc6" * 25)
+
+    def test_dorm_rejects_invalid_domain_values(self):
+        invalid_requests = (
+            lambda: DormBuildingCreate(building_code="x" * 33, building_name="A"),
+            lambda: DormRoomCreate(building_id=1, room_no="101", floor=-1),
+            lambda: DormRoomCreate(building_id=1, room_no="101", room_type=3),
+            lambda: DormRoomCreate(building_id=1, room_no="101", bed_total=-1),
+            lambda: DormRoomCreate(building_id=1, room_no="101", status=99),
+        )
+        for invalid_request in invalid_requests:
+            with self.subTest(invalid_request=invalid_request):
+                with self.assertRaises(ValidationError):
+                    invalid_request()
+
+    def test_explicit_null_bed_total_remains_visible_to_service(self):
+        request = DormRoomUpdate(bed_total=None)
+        self.assertEqual(request.model_dump(exclude_unset=True), {"bed_total": None})
+
+    def test_all_models_are_registered_for_schema_comparison(self):
+        import app.models  # noqa: F401
+
+        self.assertEqual(len(Base.metadata.tables), 38)
+
+
+if __name__ == "__main__":
+    unittest.main()

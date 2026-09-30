@@ -13,6 +13,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
 from app.core.config import settings
@@ -51,8 +52,8 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # 开发期放开；上线收紧为前端域名
-    allow_credentials=True,
+    allow_origins=settings.cors_origins,
+    allow_credentials=settings.cors_origins != ["*"],
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -65,7 +66,29 @@ async def root():
 
 @app.get("/health")
 async def health():
-    return {"status": "ok", "app_env": settings.APP_ENV}
+    """检查应用依赖，依赖不可用时返回 503。"""
+    checks = {"mysql": False, "redis": False}
+    try:
+        await redis.ping()
+        checks["redis"] = True
+    except Exception:
+        pass
+    try:
+        async with engine.connect() as conn:
+            await conn.execute(text("SELECT 1"))
+        checks["mysql"] = True
+    except Exception:
+        pass
+
+    healthy = all(checks.values())
+    return JSONResponse(
+        status_code=200 if healthy else 503,
+        content={
+            "status": "ok" if healthy else "degraded",
+            "app_env": settings.APP_ENV,
+            "checks": checks,
+        },
+    )
 
 
 from app.api.v1 import api_router

@@ -1,4 +1,4 @@
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class PermissionOut(BaseModel):
@@ -31,8 +31,8 @@ class MyPermissionOut(BaseModel):
 
 
 class AssignRoleReq(BaseModel):
-    role_ids: list[int]
+    role_ids: list[int] = Field(max_length=1000)
 
 
 class AssignPermReq(BaseModel):
-    perm_ids: list[int]
+    perm_ids: list[int] = Field(max_length=1000)

@@ -1,0 +1,87 @@
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+PositiveSmallInt = Annotated[int, Field(ge=1, le=32767)]
+NonNegativeInt = Annotated[int, Field(ge=0)]
+PositiveId = Annotated[int, Field(gt=0)]
+GenderType = Literal[0, 1, 2]
+BuildingStatus = Literal[0, 1]
+RoomType = Literal[2, 4, 6, 8]
+RoomStatus = Literal[1, 2, 3, 4]
+
+
+class DormBuildingOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    building_code: str
+    building_name: str
+    campus: str | None
+    gender_type: int
+    floor_count: int
+    room_count: int
+    status: int
+    manager_id: int | None
+
+
+class DormBuildingCreate(BaseModel):
+    building_code: str = Field(min_length=1, max_length=32)
+    building_name: str = Field(min_length=1, max_length=128)
+    campus: str | None = Field(default=None, max_length=64)
+    gender_type: GenderType = 0
+    floor_count: PositiveSmallInt = 1
+    status: BuildingStatus = 1
+    manager_id: PositiveId | None = None
+
+
+class DormBuildingUpdate(BaseModel):
+    building_code: Annotated[str, Field(min_length=1, max_length=32)] | None = None
+    building_name: Annotated[str, Field(min_length=1, max_length=128)] | None = None
+    campus: Annotated[str, Field(max_length=64)] | None = None
+    gender_type: GenderType | None = None
+    floor_count: PositiveSmallInt | None = None
+    status: BuildingStatus | None = None
+    manager_id: PositiveId | None = None
+
+
+class DormRoomOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    building_id: int
+    room_no: str
+    floor: int
+    room_type: int
+    bed_total: int
+    bed_used: int
+    gender_type: int
+    status: int
+    has_aircon: bool
+    has_bathroom: bool
+    remark: str | None
+
+
+class DormRoomCreate(BaseModel):
+    building_id: PositiveId
+    room_no: str = Field(min_length=1, max_length=32)
+    floor: PositiveSmallInt = 1
+    room_type: RoomType = 4
+    bed_total: NonNegativeInt = 0
+    gender_type: GenderType = 0
+    status: RoomStatus = 1
+    has_aircon: bool = False
+    has_bathroom: bool = False
+    remark: str | None = Field(default=None, max_length=255)
+
+
+class DormRoomUpdate(BaseModel):
+    room_no: Annotated[str, Field(min_length=1, max_length=32)] | None = None
+    floor: PositiveSmallInt | None = None
+    room_type: RoomType | None = None
+    bed_total: NonNegativeInt | None = None
+    gender_type: GenderType | None = None
+    status: RoomStatus | None = None
+    has_aircon: bool | None = None
+    has_bathroom: bool | None = None
+    remark: Annotated[str, Field(max_length=255)] | None = None

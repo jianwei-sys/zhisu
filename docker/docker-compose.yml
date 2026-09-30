@@ -7,7 +7,7 @@ services:
       --appendonly yes
       --requirepass ${REDIS_PASSWORD:-Zhisu@Redis2026}
       --maxmemory 256mb
-      --maxmemory-policy allkeys-lru"
+      --maxmemory-policy noeviction"
     ports:
       - "6379:6379"
     volumes:

@@ -17,6 +17,7 @@ from app.core.config_paths import ENV_FILE  # 项目根目录下的 .env
 
 class Settings(BaseSettings):
     APP_ENV: str = "dev"
+    CORS_ORIGINS: str = "*"
 
     # MySQL 连接组件（拼成 DSN，口令无需手工 URL 编码）
     MYSQL_HOST: str = "127.0.0.1"
@@ -28,7 +29,7 @@ class Settings(BaseSettings):
     MYSQL_DSN: str | None = None
 
     # Redis（Docker 容器，口令见 docker/docker-compose.yml）
-    REDIS_DSN: str = "redis://:123456@127.0.0.1:6379/0"
+    REDIS_DSN: str = "redis://:Zhisu%40Redis2026@127.0.0.1:6379/0"
 
     # 认证 —— 双 Token 有效期
     JWT_SECRET: str = "change-me-before-running"
@@ -39,6 +40,10 @@ class Settings(BaseSettings):
     # 登录失败锁定
     LOGIN_MAX_FAIL: int = 5
     LOGIN_LOCK_TTL: int = 900
+
+    # 管理员种子脚本
+    SEED_ADMIN_PASSWORD: str | None = None
+    SEED_ADMIN_REACTIVATE: bool = False
 
     model_config = SettingsConfigDict(
         env_file=ENV_FILE,
@@ -57,7 +62,20 @@ class Settings(BaseSettings):
                 f"@{self.MYSQL_HOST}:{self.MYSQL_PORT}/{self.MYSQL_DB}"
                 f"?charset=utf8mb4"
             )
+        if self.APP_ENV.lower() in {"prod", "production"}:
+            if self.JWT_SECRET == "change-me-before-running" or len(self.JWT_SECRET) < 32:
+                raise ValueError("生产环境 JWT_SECRET 必须是至少 32 位的随机字符串")
+            if self.CORS_ORIGINS.strip() == "*":
+                raise ValueError("生产环境必须显式配置 CORS_ORIGINS")
         return self
+
+    @property
+    def cors_origins(self) -> list[str]:
+        """把逗号分隔的跨域来源转换为中间件配置。"""
+        value = self.CORS_ORIGINS.strip()
+        if value == "*":
+            return ["*"]
+        return [origin.strip() for origin in value.split(",") if origin.strip()]
 
 
 settings = Settings()
