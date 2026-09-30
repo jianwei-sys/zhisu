@@ -68,6 +68,5 @@ async def health():
     return {"status": "ok", "app_env": settings.APP_ENV}
 
 
-# 后续 Phase 2 挂载认证路由：
-# from app.api.v1 import api_router
-# app.include_router(api_router, prefix="/api/v1")
+from app.api.v1 import api_router
+app.include_router(api_router, prefix="/api/v1")
