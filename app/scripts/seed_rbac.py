@@ -31,8 +31,8 @@ DEFAULT_PERMISSIONS = (
     ("ticket:read", "查看工单", "ticket"),
     ("ticket:approve", "审批工单", "ticket"),
     ("ticket:manage", "管理工单", "ticket"),
-    ("utility:read", "查看水电", "utility"),
-    ("utility:manage", "管理水电", "utility"),
+    ("utility:read", "查看水电数据", "utility"),
+    ("utility:manage", "管理水电表/抄表/账单/缴费/单价", "utility"),
     ("msg:read", "查看消息", "msg"),
     ("msg:send", "发送消息", "msg"),
     ("kb:read", "查看知识库", "kb"),
@@ -46,6 +46,13 @@ DORM_MANAGER_PERMISSIONS = {
     "dorm:room:read",
     "dorm:room:write",
     "dorm:assignment:manage",
+    "ticket:read",
+    "ticket:approve",
+    "ticket:manage",
+    "utility:read",
+    "utility:manage",
+    "msg:read",
+    "msg:send",
 }
 
 

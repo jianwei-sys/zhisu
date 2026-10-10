@@ -19,18 +19,21 @@
 - ✅ Phase 1：应用闭环（uvicorn 启动、Redis/MySQL 探活、/health、/docs）
 - ✅ Phase 2：双 Token 认证（login / refresh / logout / me，Redis 存会话·轮换·黑名单）
 - ✅ Phase 3：RBAC 权限体系 + 数据范围（4 角色 / 18 权限 / `require_permissions` / `resolve_data_scope`）
+- ✅ Phase 4：宿舍域 CRUD 样板（`dorm_building` + `dorm_room`），把 `resolve_data_scope` 真正落到 SQL 过滤。规格：`docs/phase4-dorm-crud-spec.md`（2026-09-30 提交 `31648a1`）
 
 ## 进行中
 
-- 🔄 Phase 4：宿舍域 CRUD 样板（`dorm_building` + `dorm_room`），把 `resolve_data_scope` 真正落到 SQL 过滤。规格：`docs/phase4-dorm-crud-spec.md`
+- 🔄 Phase 7：消息/通知域（`msg_thread`/`msg_reply`/`notice`/`notification`）+ WebSocket 实时推送。规格：`docs/phase7-message-spec.md`
+
+## 已完成（待提交）
+
+- ✅ Phase 5：报修工单域（`ticket` / `ticket_flow`）CRUD + 审批/派单业务流。静态验收通过，待起栈跑通动态脚本后 commit。规格：`docs/phase5-repair-spec.md`
+- ✅ Phase 6：水电/费用域（`util_*`）CRUD + 抄表计算 + 账单生成 + 缴费对账。静态验收通过（22 路由 / create_by 空操作已修），动态验收脚本已给，待起栈跑通后 commit。规格：`docs/phase6-utility-spec.md`
 
 ## 规划中（建议顺序，待用户确认）
 
 | Phase | 内容 | 说明 |
 |---|---|---|
-| 5 | 报修域 ticket | 照抄 Phase 4 样板，含派单/审批业务流，消费数据范围 |
-| 6 | 水电/费用域 utility | 用量录入、账单、缴费状态 |
-| 7 | 消息域 message + WebSocket | 站内信、实时通知推送 |
 | 8 | 组织域 org 补全 | 院系/班级/学生档案/教师档案的写入与三方关联 |
 | 9 | 知识库域 knowledge | 为 AI 准备结构化知识（文档/FAQ/向量） |
 | 10 | AI 模块 | LangChain/Graph 对话、智能问答、自动化流，接 knowledge |
