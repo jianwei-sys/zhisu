@@ -38,6 +38,14 @@ DEFAULT_PERMISSIONS = (
     ("kb:read", "查看知识库", "kb"),
     ("kb:manage", "管理知识库", "kb"),
     ("ai:chat", "使用 AI 对话", "ai"),
+    ("college:read", "查看院系", "org"),
+    ("college:write", "维护院系", "org"),
+    ("class:read", "查看班级", "org"),
+    ("class:write", "维护班级", "org"),
+    ("student:read", "查看学生", "org"),
+    ("student:write", "维护学生", "org"),
+    ("teacher:read", "查看教师", "org"),
+    ("teacher:write", "维护教师", "org"),
 )
 
 DORM_MANAGER_PERMISSIONS = {
@@ -53,6 +61,29 @@ DORM_MANAGER_PERMISSIONS = {
     "utility:manage",
     "msg:read",
     "msg:send",
+    "kb:read",
+    "kb:manage",
+    "student:read", "student:write", "teacher:read", "class:read", "college:read",
+}
+
+# 普通角色的最小权限集合（规格 §9 动态验收依赖：student01/teacher01 需能访问对应接口）
+STUDENT_PERMISSIONS = {
+    "student:read",
+    "student:write",
+    "kb:read",
+}
+TEACHER_PERMISSIONS = {
+    "student:read",
+    "teacher:read",
+    "teacher:write",
+    "class:read",
+    "college:read",
+    "kb:read",
+}
+ROLE_PERMISSIONS = {
+    "student": STUDENT_PERMISSIONS,
+    "teacher": TEACHER_PERMISSIONS,
+    "dorm_manager": DORM_MANAGER_PERMISSIONS,
 }
 
 
@@ -123,25 +154,26 @@ async def seed_rbac() -> None:
             if permission.id not in existing_admin_perm_ids
         ])
 
-        dorm_manager_role = roles["dorm_manager"]
-        dorm_permission_ids = {
-            permission.id
-            for permission in permissions
-            if permission.perm_code in DORM_MANAGER_PERMISSIONS
-        }
-        existing_dorm_perm_ids = set(
-            (
-                await db.scalars(
-                    select(SysRolePermission.perm_id).where(
-                        SysRolePermission.role_id == dorm_manager_role.id
+        for role_code, perm_set in ROLE_PERMISSIONS.items():
+            role = roles[role_code]
+            perm_ids = {
+                permission.id
+                for permission in permissions
+                if permission.perm_code in perm_set
+            }
+            existing_ids = set(
+                (
+                    await db.scalars(
+                        select(SysRolePermission.perm_id).where(
+                            SysRolePermission.role_id == role.id
+                        )
                     )
-                )
-            ).all()
-        )
-        db.add_all([
-            SysRolePermission(role_id=dorm_manager_role.id, perm_id=perm_id)
-            for perm_id in dorm_permission_ids - existing_dorm_perm_ids
-        ])
+                ).all()
+            )
+            db.add_all([
+                SysRolePermission(role_id=role.id, perm_id=perm_id)
+                for perm_id in perm_ids - existing_ids
+            ])
 
         admin = await db.scalar(
             select(SysUser).where(
