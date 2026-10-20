@@ -1,3 +1,4 @@
+from app.core.envelope import EnvelopeRoute
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -12,9 +13,13 @@ from app.models.system import (
     SysUserRole,
 )
 from app.schemas.rbac import AssignPermReq, AssignRoleReq, MyPermissionOut, RoleOut
-from app.services.rbac import get_user_permission_codes, get_user_scope
+from app.services.rbac import (
+    get_user_permission_codes,
+    get_user_scope,
+    recompute_user_perms_hash,
+)
 
-router = APIRouter(prefix="/rbac", tags=["rbac"])
+router = APIRouter(prefix="/rbac", tags=["rbac"], route_class=EnvelopeRoute)
 
 
 @router.get("/me/permissions", response_model=MyPermissionOut)
@@ -106,6 +111,17 @@ async def assign_perm_to_role(
         [SysRolePermission(role_id=role_id, perm_id=perm_id) for perm_id in perm_ids]
     )
     await db.commit()
+
+    # 权限变更 → 重算该角色下所有用户的权限快照，旧 token 即时失效
+    user_ids = (
+        await db.scalars(
+            select(SysUserRole.user_id).where(
+                SysUserRole.role_id == role_id, SysUserRole.is_deleted.is_(False)
+            )
+        )
+    ).all()
+    for uid in user_ids:
+        await recompute_user_perms_hash(uid, db)
     return {"msg": "ok"}
 
 
@@ -152,4 +168,7 @@ async def assign_role_to_user(
     await db.execute(delete(SysUserRole).where(SysUserRole.user_id == user_id))
     db.add_all([SysUserRole(user_id=user_id, role_id=role_id) for role_id in role_ids])
     await db.commit()
+
+    # 角色变更 → 重算该用户的权限快照，旧 token 即时失效
+    await recompute_user_perms_hash(user_id, db)
     return {"msg": "ok"}

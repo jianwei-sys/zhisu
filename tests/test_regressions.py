@@ -6,6 +6,7 @@ from fastapi import HTTPException
 from pydantic import ValidationError
 
 from app.api.v1.rbac import assign_perm_to_role, assign_role_to_user
+from app.core.exceptions import BizException
 from app.models.base import Base
 from app.models.system import SysUser
 from app.schemas.auth import LoginReq
@@ -26,23 +27,29 @@ class ScalarResult:
 
 class AuthRegressionTests(unittest.IsolatedAsyncioTestCase):
     async def test_refresh_token_is_consumed_only_once(self):
+        """同一 refresh 首次可续期；复用（已不在 family 集合）触发整族作废。"""
         user = SysUser(id=1, username="admin", password_hash="hash", status=1)
         db = AsyncMock()
         db.execute.return_value = ScalarResult(user)
 
+        fam = "fam-1"
         with (
             patch(
                 "app.services.auth.decode_token",
-                return_value={"type": "refresh", "jti": "token-id", "sub": "1"},
+                return_value={"type": "refresh", "jti": "jti-1", "sub": "1", "fam": fam},
             ),
             patch(
-                "app.services.auth.redis.getdel",
-                new=AsyncMock(side_effect=["1", None]),
-            ) as getdel,
+                "app.services.auth.redis.sismember",
+                new=AsyncMock(side_effect=[1, 0]),
+            ) as sismember,
+            patch("app.services.auth.redis.srem", new=AsyncMock()) as srem,
+            patch("app.services.auth.redis.sadd", new=AsyncMock()),
+            patch("app.services.auth.redis.expire", new=AsyncMock()),
+            patch("app.services.auth.redis.smembers", new=AsyncMock(return_value=[])),
             patch(
                 "app.services.auth.issue_token_pair",
-                new=AsyncMock(return_value="new-token-pair"),
-            ) as issue_token_pair,
+                new=AsyncMock(return_value="new-pair"),
+            ) as issue,
         ):
             results = await asyncio.gather(
                 rotate_refresh("token", db),
@@ -50,10 +57,11 @@ class AuthRegressionTests(unittest.IsolatedAsyncioTestCase):
                 return_exceptions=True,
             )
 
-        self.assertEqual(results.count("new-token-pair"), 1)
-        self.assertEqual(sum(isinstance(result, HTTPException) for result in results), 1)
-        self.assertEqual(getdel.await_count, 2)
-        issue_token_pair.assert_awaited_once_with(user)
+        self.assertEqual(results.count("new-pair"), 1)
+        self.assertEqual(sum(isinstance(r, BizException) for r in results), 1)
+        self.assertEqual(sismember.await_count, 2)
+        issue.assert_awaited_once_with(user, db, family_id=fam)
+        srem.assert_awaited()
 
 
 class RbacRegressionTests(unittest.IsolatedAsyncioTestCase):

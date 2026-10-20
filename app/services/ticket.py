@@ -134,6 +134,15 @@ async def list_flows(db, ticket_id, scope):
 async def get_ticket(db, ticket_id, scope):
     return await _get(db, ticket_id, scope)
 
+
+async def user_can_view_ticket(db, user, scope, ticket_id: int) -> bool:
+    """布尔判定：用户对某工单是否有可见权限（供 WebSocket 工单房间鉴权）。"""
+    try:
+        await _get(db, ticket_id, scope)
+        return True
+    except HTTPException:
+        return False
+
 async def approve(db, ticket_id, req, scope, user):
     return await transition(db, ticket_id, req, scope, user, "approve")
 

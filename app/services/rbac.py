@@ -1,3 +1,4 @@
+import hashlib
 import logging
 from dataclasses import dataclass, field
 
@@ -16,6 +17,21 @@ from app.models.system import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def hash_permission_codes(codes: set[str]) -> str:
+    """权限快照哈希，用于令牌即时失效（设计 7.1 perms_hash）。"""
+    return hashlib.sha256("|".join(sorted(codes)).encode()).hexdigest()
+
+
+async def recompute_user_perms_hash(user_id: int, db: AsyncSession) -> None:
+    """角色/权限变更后重算该用户的权限快照，使旧 token 即时失效。"""
+    codes = await get_user_permission_codes(user_id, db)
+    user = await db.get(SysUser, user_id)
+    if user is None:
+        return
+    user.perms_hash = hash_permission_codes(codes)
+    await db.commit()
 
 
 @dataclass

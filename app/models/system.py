@@ -30,6 +30,9 @@ class SysUser(Base, TimestampMixin, SoftDeleteMixin):
     fail_count: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=0, comment="连续登录失败次数")
     locked_until: Mapped[datetime | None] = mapped_column(DT3)
     remark: Mapped[str | None] = mapped_column(String(500))
+    perms_hash: Mapped[str | None] = mapped_column(
+        String(64), nullable=True, comment="权限快照哈希，用于令牌即时失效（P0-2b）"
+    )
 
     create_by: Mapped[int | None] = mapped_column(BIGUINT)
     update_by: Mapped[int | None] = mapped_column(BIGUINT)

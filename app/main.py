@@ -9,16 +9,25 @@ Phase 1 应用闭环：
 
 后续 Phase 2 会在文件末尾 include_router 挂上认证路由。
 """
+import logging
+import uuid
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
 from app.core.config import settings
+from app.core.envelope import EnvelopeRoute
+from app.core.exceptions import BizException, ErrCode
+from app.core.response import R, TRACE_ID
 from app.db.redis import redis
 from app.db.session import engine
+from app.ws.manager import manager as ws_manager
+
+logger = logging.getLogger("zhisu")
 
 
 @asynccontextmanager
@@ -37,9 +46,17 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         print("❌ MySQL 连接失败:", e)
 
+    # 启动 WebSocket 多实例广播监听
+    try:
+        await ws_manager.start()
+        print("✅ WebSocket 广播监听已启动")
+    except Exception as e:
+        print("❌ WebSocket 广播监听启动失败:", e)
+
     yield  # 应用运行期
 
     # 关闭：释放资源
+    await ws_manager.stop()
     await redis.aclose()
     await engine.dispose()
 
@@ -57,6 +74,55 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def trace_id_middleware(request: Request, call_next):
+    tid = request.headers.get("X-Trace-Id") or uuid.uuid4().hex
+    token = TRACE_ID.set(tid)
+    request.state.trace_id = tid
+    try:
+        response = await call_next(request)
+    except Exception:
+        TRACE_ID.reset(token)
+        raise
+    response.headers["X-Trace-Id"] = tid
+    TRACE_ID.reset(token)
+    return response
+
+
+@app.exception_handler(BizException)
+async def _biz_handler(request: Request, exc: BizException):
+    return JSONResponse(
+        R.fail(exc.code, exc.message, exc.data).model_dump(mode="json"),
+        status_code=exc.http_status,
+    )
+
+
+@app.exception_handler(RequestValidationError)
+async def _validation_handler(request: Request, exc: RequestValidationError):
+    return JSONResponse(
+        R.fail(ErrCode.BAD_REQUEST, "参数校验失败", data=exc.errors()).model_dump(mode="json"),
+        status_code=422,
+    )
+
+
+@app.exception_handler(HTTPException)
+async def _http_handler(request: Request, exc: HTTPException):
+    return JSONResponse(
+        R.fail(exc.status_code * 100, str(exc.detail)).model_dump(mode="json"),
+        status_code=exc.status_code,
+    )
+
+
+@app.exception_handler(Exception)
+async def _unhandled_handler(request: Request, exc: Exception):
+    tid = getattr(request.state, "trace_id", None)
+    logger.exception("unhandled error trace_id=%s", tid)
+    return JSONResponse(
+        R.fail(ErrCode.SERVER_ERROR, "服务器内部错误").model_dump(mode="json"),
+        status_code=500,
+    )
 
 
 @app.get("/")

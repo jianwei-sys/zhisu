@@ -1,3 +1,4 @@
+from app.core.envelope import EnvelopeRoute
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -19,7 +20,7 @@ from app.schemas.message import (
 from app.services import message as message_svc
 from app.services.rbac import resolve_data_scope
 
-router = APIRouter(tags=["messages"])
+router = APIRouter(tags=["messages"], route_class=EnvelopeRoute)
 
 
 def _user(permission: str):

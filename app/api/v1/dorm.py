@@ -1,3 +1,4 @@
+from app.core.envelope import EnvelopeRoute
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -15,7 +16,7 @@ from app.schemas.dorm import (
 from app.services import dorm as dorm_svc
 from app.services.rbac import resolve_data_scope
 
-router = APIRouter(prefix="/dorm", tags=["dorm"])
+router = APIRouter(prefix="/dorm", tags=["dorm"], route_class=EnvelopeRoute)
 
 
 @router.get("/buildings", response_model=list[DormBuildingOut])

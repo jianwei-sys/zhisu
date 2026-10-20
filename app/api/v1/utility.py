@@ -1,3 +1,4 @@
+from app.core.envelope import EnvelopeRoute
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -12,7 +13,7 @@ from app.schemas.utility import (
 from app.services import utility as utility_svc
 from app.services.rbac import resolve_data_scope
 
-router = APIRouter(prefix="/utility", tags=["utility"])
+router = APIRouter(prefix="/utility", tags=["utility"], route_class=EnvelopeRoute)
 
 
 def _user(permission: str):

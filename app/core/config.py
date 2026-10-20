@@ -37,6 +37,11 @@ class Settings(BaseSettings):
     JWT_ACCESS_TTL: int = 900  # 15 分钟
     JWT_REFRESH_TTL: int = 604800  # 7 天
 
+    # 刷新令牌 Cookie（设计 7.1：refresh 走 HttpOnly Cookie，不放响应体）
+    COOKIE_SECURE: bool = False  # dev 关闭；prod 由 APP_ENV 自动打开
+    REFRESH_COOKIE_NAME: str = "refresh_token"
+    REFRESH_COOKIE_PATH: str = "/api/v1/auth/refresh"
+
     # 登录失败锁定
     LOGIN_MAX_FAIL: int = 5
     LOGIN_LOCK_TTL: int = 900
@@ -44,6 +49,17 @@ class Settings(BaseSettings):
     # 管理员种子脚本
     SEED_ADMIN_PASSWORD: str | None = None
     SEED_ADMIN_REACTIVATE: bool = False
+
+    # AI 问答库（Phase 10）：向量库 / 本地模型 / 云端兜底
+    QDRANT_URL: str = "http://127.0.0.1:6333"
+    QDRANT_API_KEY: str | None = None
+    OLLAMA_BASE_URL: str = "http://127.0.0.1:11434"
+    OLLAMA_MODEL: str = "qwen2.5:7b"
+    EMBED_MODEL: str = "nomic-embed-text"
+    LLM_PROVIDER: str = "ollama"  # ollama | cloud
+    LLM_MODEL: str | None = None  # cloud 模式使用的模型名
+    LLM_API_KEY: str | None = None  # 云端兜底 key，仅从 .env 读取，绝不硬编码
+    LLM_BASE_URL: str | None = None  # 云端 OpenAI 兼容 base_url
 
     model_config = SettingsConfigDict(
         env_file=ENV_FILE,
@@ -63,6 +79,7 @@ class Settings(BaseSettings):
                 f"?charset=utf8mb4"
             )
         if self.APP_ENV.lower() in {"prod", "production"}:
+            self.COOKIE_SECURE = True
             if self.JWT_SECRET == "change-me-before-running" or len(self.JWT_SECRET) < 32:
                 raise ValueError("生产环境 JWT_SECRET 必须是至少 32 位的随机字符串")
             if self.CORS_ORIGINS.strip() == "*":

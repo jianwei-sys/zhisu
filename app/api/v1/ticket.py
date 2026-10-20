@@ -1,3 +1,4 @@
+from app.core.envelope import EnvelopeRoute
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -8,7 +9,7 @@ from app.schemas.ticket import TicketCreate, TicketFlowOut, TicketOut, TicketUpd
 from app.services import ticket as ticket_svc
 from app.services.rbac import resolve_data_scope
 
-router = APIRouter(prefix="/tickets", tags=["tickets"])
+router = APIRouter(prefix="/tickets", tags=["tickets"], route_class=EnvelopeRoute)
 
 
 @router.post("", response_model=TicketOut)

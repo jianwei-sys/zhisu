@@ -14,12 +14,27 @@ class LoginReq(BaseModel):
         return value
 
 
-class TokenRes(BaseModel):
+class UserOut(BaseModel):
+    id: int
+    username: str
+    real_name: str | None = None
+    user_type: int | None = None
+    status: int | None = None
+
+
+class AuthRes(BaseModel):
+    """登录/刷新返回给前端的载体；refresh_token 走 HttpOnly Cookie，不放 body。"""
     access_token: str
-    refresh_token: str
-    token_type: str = "bearer"
+    user: UserOut
+    permissions: list[str] = Field(default_factory=list)
     expires_in: int
 
 
-class RefreshReq(BaseModel):
-    refresh_token: str = Field(min_length=1, max_length=4096)
+class RefreshResult(BaseModel):
+    """服务层签发结果；路由层据此种 HttpOnly Cookie，并只把 AuthRes 回 body。"""
+    access_token: str
+    refresh_token: str
+    user: UserOut
+    permissions: list[str] = Field(default_factory=list)
+    expires_in: int
+    family_id: str

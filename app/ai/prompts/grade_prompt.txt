@@ -1,0 +1,14 @@
+基于给定的知识片段，评估助手回答的质量与可信度。只输出一行 JSON（不要输出任何其他内容）：
+{{"confidence": 0.0~1.0 的小数, "grounded": true|false, "needs_human": true|false}}
+
+字段说明：
+- confidence：回答整体可信度（0~1）
+- grounded：回答是否基于提供的知识片段，而非凭空编造
+- needs_human：是否应转人工（如事实无依据、用户明显不满或紧急、超出知识库范围）
+
+知识片段：
+{context}
+
+用户问题：{question}
+
+助手回答：{answer}

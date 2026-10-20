@@ -1,3 +1,4 @@
+from app.core.envelope import EnvelopeRoute
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.v1.deps import require_permissions
@@ -7,7 +8,7 @@ from app.models.org import College, ClassInfo, StudentProfile, TeacherProfile
 from app.schemas.org import *
 from app.services import org as svc
 from app.services.rbac import resolve_data_scope
-router = APIRouter(tags=["org"])
+router = APIRouter(tags=["org"], route_class=EnvelopeRoute)
 def _u(p): return Depends(require_permissions(p))
 def _routes(path, model, create_schema, update_schema, out_schema, perm, filters=None):
     async def create(req: create_schema, user: SysUser = _u(perm+":write"), db: AsyncSession = Depends(get_db)):

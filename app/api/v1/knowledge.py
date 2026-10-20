@@ -1,3 +1,4 @@
+from app.core.envelope import EnvelopeRoute
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -18,7 +19,7 @@ from app.schemas.knowledge import (
 from app.services import knowledge as knowledge_svc
 from app.services.rbac import resolve_data_scope
 
-router = APIRouter(tags=["knowledge"])
+router = APIRouter(tags=["knowledge"], route_class=EnvelopeRoute)
 
 
 def _u(permission: str):

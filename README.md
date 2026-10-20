@@ -9,9 +9,9 @@
 - **数据建模**：SQLAlchemy 2.0（异步 `asyncio`）+ aiomysql 驱动
 - **关系数据库**：MySQL 9.7（本机运行，库名 `zhisu`）
 - **缓存 / 会话**：Redis 7（Docker 容器运行）
-- **认证**：JWT 双 Token（Access + Refresh），会话态存于 Redis
-- **（规划中）AI**：LangChain / LangGraph、向量检索（M5 阶段接入）
-- **（规划中）实时**：WebSocket 通道（`app/ws`）
+- **认证**：JWT 双 Token（Access + Refresh），Refresh 走 **HttpOnly Cookie**；Redis 存会话态、轮换/重放/整族作废/`perms_hash` 即时失效
+- **AI**：LangChain / LangGraph 编排（**9 节点**：意图路由→输入护栏→检索→重排→生成→输出护栏→评分→降级转人工，全程优雅降级）+ Qdrant 向量库 + Ollama 本地推理（`app/ai`），`/ai/chat` 非流式、`/ai/chat/stream` SSE 流式
+- **实时**：WebSocket 通道（`app/ws`），基于 Redis Pub/Sub 实现**多实例互通 + 离线补推 + 心跳**
 - **前端**：React（独立仓库，未含于本后端）
 
 ## 目录结构
@@ -20,7 +20,7 @@
 zhisu-client-core/
 ├── app/                      # 应用源码
 │   ├── main.py               # 应用入口（ASGI app、lifespan）
-│   ├── core/                 # 配置与基础设施（config、路径定位）
+│   ├── core/                 # 配置与基础设施（config、路径定位、response、exceptions、envelope）
 │   ├── db/                   # 数据库连接（SQLAlchemy session、Redis 连接池）
 │   ├── models/               # ORM 模型（11 文件，38 张表，按业务域划分）
 │   ├── schemas/              # Pydantic 请求/响应模型
@@ -29,10 +29,12 @@ zhisu-client-core/
 │   ├── api/                  # 路由层（APIRouter 挂载点）
 │   ├── ws/                   # WebSocket 通道
 │   ├── tasks/                # 后台任务 / 定时任务
-│   └── ai/                   # AI 能力集成（规划中）
+│   └── ai/                   # AI 能力集成（LangGraph 编排 + Qdrant 入库）
 ├── migrations/               # Alembic 数据库迁移
 ├── docker/
-│   └── docker-compose.yml    # Redis 服务定义
+│   ├── docker-compose.yml    # 一键编排：mysql + redis + backend + nginx + qdrant + ollama
+│   ├── Dockerfile            # 后端镜像
+│   └── nginx.conf            # 反向代理 / WebSocket 升级
 ├── tests/                    # 测试（pytest）
 ├── data/                     # 本地数据 / 导出（运行时生成）
 ├── uploads/                  # 文件上传落盘目录
@@ -76,7 +78,7 @@ source venv/Scripts/activate
 pip install -r requirements.txt
 ```
 
-依赖按 `requirements.txt` 分组（Web 底座 / 数据层 / 认证 / AI / 工程化），AI 相关包默认注释，待 M5 阶段再装。
+依赖按 `requirements.txt` 分组（Web 底座 / 数据层 / 认证 / AI / 工程化）。**AI 相关包（LangChain / LangGraph / Qdrant 客户端 / Ollama）现已启用**，需一并安装才能跑通 AI 问答。
 
 ### 3. 配置环境变量
 
@@ -180,14 +182,17 @@ ORM 模型位于 `app/models/`，按**业务域**划分为 9 个文件（外加 
 所有表统一继承 `app/models/base.py` 的 `Base`，并混用审计 Mixin（`CreateMixin` / `UpdateMixin` / `TimestampMixin` / `SoftDeleteMixin`），即每张表默认带 `create_by` / `create_time` / `update_by` / `update_time` / `is_deleted` 等审计字段，并采用逻辑删除。
 
 > **数据库初始化状态**：现有 38 张表早于迁移基线建立，`0001_initial` 仅用于标记历史库。当前 ORM 与历史库仍存在索引、外键和字段差异；新库初始化与后续迁移必须先完成人工结构对齐，不能直接执行自动生成结果。
+> 已补手写迁移 `0002_perms_hash`（给 `sys_user` 加权限快照列，支撑令牌即时失效），执行 `alembic upgrade 0002_perms_hash` 即可，无需 autogenerate。详见 `docs/RUNBOOK.md`。
 
 ## 认证设计
 
-采用 **JWT 双 Token** 方案：
+采用 **JWT 双 Token** 方案（设计文档 7.1）：
 
 - **Access Token**：短期（默认 15 分钟），用于接口鉴权；
-- **Refresh Token**：长期（默认 7 天），用于轮换 Access Token；
-- 会话态、Token 轮换与重放检测存于 **Redis**；
+- **Refresh Token**：长期（默认 7 天），通过 **HttpOnly Cookie** 下发（路径限定 `/api/v1/auth/refresh`），不在响应体暴露，降低 XSS 抓走风险；
+- **整族作废（family）**：同一次登录的令牌记入 Redis 家族集合；Refresh 被复用（已不在家族集合）即判定泄露，整族会话作废；`POST /auth/logout-all` 可踢掉某用户所有会话；
+- **权限即时失效（perms_hash）**：Access Token 内嵌权限快照哈希，管理员改权限后旧 Token 比对不一致即强制重登；
+- 会话态、轮换/重放/家族/黑名单均存于 **Redis**；
 - 权限模型为 **RBAC + 数据范围**（角色 → 权限，用户 → 角色）。
 
 ## 分层架构
@@ -202,9 +207,9 @@ api/  (路由) → services/ (业务) → repositories/ (数据访问) → model
 ```
 
 - `schemas/`：跨层数据契约（Pydantic）；
-- `ws/`：WebSocket 实时通道；
+- `ws/`：WebSocket 实时通道（Redis Pub/Sub 多实例互通 + 离线补推）；
 - `tasks/`：后台 / 定时任务；
-- `ai/`：AI 能力集成（规划中）。
+- `ai/`：AI 能力集成（LangGraph 9 节点编排 + Qdrant + Ollama）。
 
 ## 开发规范
 
@@ -223,16 +228,23 @@ api/  (路由) → services/ (业务) → repositories/ (数据访问) → model
 
 - **依赖管理**：新增依赖请同步写入 `requirements.txt` 对应分组，并确认 Python 3.14 wheel 可用性。
 
-## 路线图
+## 路线图（实际进度）
 
 - [x] 项目脚手架与分层结构
 - [x] 38 张表 ORM 模型
-- [x] 认证模块（双 Token：schemas / services / api）
-- [ ] 各业务域 CRUD 接口（宿舍域已完成，其余待实现）
-- [ ] 补全可重建数据库的 Alembic 基线并对齐历史库
-- [ ] AI 模块（LangChain / LangGraph / 向量检索，M5 阶段）
-- [ ] WebSocket 实时通道（ws/）
+- [x] 认证模块（双 Token + HttpOnly Cookie + family 整族作废 + perms_hash 即时失效）
+- [x] 统一响应 `R[T]` 信封 + 异常体系 + traceId（`core/response.py` / `core/exceptions.py` / `core/envelope.py`）
+- [x] 全部业务域 CRUD + 数据范围（auth / rbac / dorm / ticket / utility / message / org / knowledge）
+- [x] AI 模块 **9 节点编排 + SSE 流式**（`/ai/chat/stream`，意图路由/护栏/重排/评分/降级，优雅降级）
+- [x] WebSocket **Redis Pub/Sub 多实例互通 + 离线补推 + 心跳**（`/api/v1/ws?token=&topic=user:{uid}|ticket:{id}`）
+- [x] 部署编排（`docker-compose.yml` 已含 mysql/redis/backend/nginx + qdrant/ollama）
+- [x] 测试矩阵补强（`test_regressions` 9 例 + `test_integration_auth` 8 例 + `test_integration_ws` 3 例 + `test_sse_smoke` 1 例，共 21 例）
+- [ ] 迁移基线与历史库结构对齐（禁止盲跑 autogenerate）
 - [ ] 前端 React 对接（独立仓库）
+
+> **已知偏离与修复清单**：认证安全细节、统一响应契约、部署编排等的偏差与修复方案，见
+> [`docs/REMEDIATION-CODEX.md`](docs/REMEDIATION-CODEX.md)；本地运行与部署步骤见
+> [`docs/RUNBOOK.md`](docs/RUNBOOK.md)。
 
 ## 常见问题
 

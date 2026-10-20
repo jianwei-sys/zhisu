@@ -1,8 +1,9 @@
+import json
 import re
 from datetime import datetime
 
 from fastapi import HTTPException
-from sqlalchemy import false, func, or_, select, update
+from sqlalchemy import cast, false, func, JSON, literal, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.knowledge import KbCategory, KbChunk, KbDocument
@@ -37,10 +38,16 @@ def _kb_doc_scope_where(stmt, scope: ScopeContext):
         return stmt
     if scope.scope == 4:
         if scope.building_ids:
+            # building_scope 为 SQL NULL / JSON null（ORM 存 None 的默认形态）/ 空数组 → 全校通用，均放行
+            # 注意：MySQL 的 json_length(JSON null)=1（不是 NULL），必须用 json_type='NULL' 识别
             return stmt.where(
                 or_(
-                    KbDocument.building_scope.is_(None),
-                    func.json_overlaps(KbDocument.building_scope, scope.building_ids),
+                    func.coalesce(func.json_type(KbDocument.building_scope), "NULL") == "NULL",
+                    func.json_length(KbDocument.building_scope) == 0,
+                    func.json_overlaps(
+                        KbDocument.building_scope,
+                        cast(literal(json.dumps(scope.building_ids)), JSON),
+                    ),
                 )
             )
         return stmt
@@ -359,6 +366,28 @@ async def reindex_document(db, document_id, scope, user):
     document.last_index_time = datetime.now()
     document.index_error = None
     document.update_by = user.id
+    await db.commit()
+    await db.refresh(document)
+    # Phase 10：切片 embedding 入库 Qdrant，并回填 vector_id
+    try:
+        from app.ai.embedding import upsert_chunk
+
+        for ch in new_chunks:
+            pid = upsert_chunk(
+                doc_id=document.id,
+                chunk_index=ch.chunk_index,
+                content=ch.content,
+                audience=document.audience,
+                building_scope=document.building_scope,
+                section_title=ch.section_title,
+                category_id=document.category_id,
+            )
+            ch.vector_id = pid
+        document.index_status = 2
+        document.index_error = None
+    except Exception as e:  # 嵌入失败不回滚切片，仅标记索引异常
+        document.index_status = 3
+        document.index_error = str(e)[:500]
     await db.commit()
     await db.refresh(document)
     return document

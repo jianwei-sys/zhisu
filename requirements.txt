@@ -27,15 +27,18 @@ python-jose[cryptography]
 passlib
 bcrypt==4.0.1
 
-# ---- 第四批：AI（M5 阶段再装，现在装只会扩大排查范围）----
-# 已知风险：faiss-cpu 未必有 cp314 wheel，届时改用 Chroma 或调整向量方案
-# langchain
-# langchain-community
-# langgraph
-# faiss-cpu
-# tiktoken
-# pymupdf
-# python-docx
+# ---- 第四批：AI（Phase 10 已装；Python 3.14 cp314 均有预编译 wheel）----
+langchain==1.4.6
+langchain-community==0.4.2
+langchain-openai==1.7.2
+langchain-ollama==1.1.0
+langgraph==1.2.16
+langgraph-checkpoint==4.3.0
+langchain-qdrant==1.1.0
+qdrant-client==1.19.1
+ollama==0.6.3
+tiktoken==0.14.0
+# 备注：faiss-cpu 已弃用（改 Qdrant 向量库，规避 cp314 无 wheel 风险）
 
 # ---- 第五批：工程化 ----
 pytest

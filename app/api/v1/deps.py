@@ -4,6 +4,7 @@ from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.exceptions import BizException, ErrCode
 from app.db.redis import redis
 from app.db.session import get_db
 from app.models.system import SysUser
@@ -58,6 +59,13 @@ async def get_current_user(
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="用户不存在或已禁用",
+        )
+
+    # 权限快照即时失效：token 内嵌 ph 与库当前 perms_hash 不一致 → 强制重登
+    ph = payload.get("ph")
+    if ph and user.perms_hash and ph != user.perms_hash:
+        raise BizException(
+            ErrCode.UNAUTHORIZED, "权限已变更，请重新登录", http_status=401
         )
     return user
 

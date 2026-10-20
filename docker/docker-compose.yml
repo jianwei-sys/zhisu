@@ -1,4 +1,28 @@
+# 智宿后端一键编排（设计文档 18 章）
+# 用法：在仓库根目录执行  docker compose -f docker/docker-compose.yml up -d
+# 说明：环境变量通过 .env 注入；下方默认值仅作兜底，生产请显式覆盖。
+
 services:
+  mysql:
+    image: mysql:8.0
+    container_name: zhisu-mysql
+    environment:
+      MYSQL_DATABASE: zhisu
+      MYSQL_USER: zhisu
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-Zhisu@Db2026}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-Zhisu@Root2026}
+    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-p${MYSQL_ROOT_PASSWORD:-Zhisu@Root2026}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
   redis:
     image: redis:7-alpine
     container_name: zhisu-redis
@@ -19,5 +43,71 @@ services:
       retries: 5
     restart: unless-stopped
 
+  # AI 问答依赖：向量库
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: zhisu-qdrant
+    ports:
+      - "6333:6333"
+    volumes:
+      - qdrant-data:/qdrant/storage
+    restart: unless-stopped
+
+  # AI 问答依赖：本地推理（也可在 .env 切到云端 LLM，见 LLM_PROVIDER）
+  ollama:
+    image: ollama/ollama:latest
+    container_name: zhisu-ollama
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama-data:/root/.ollama
+    restart: unless-stopped
+    # 首次启动后拉取模型（compose 不自动跑，避免镜像过大）：
+    #   docker compose exec ollama ollama pull nomic-embed-text
+    #   docker compose exec ollama ollama pull qwen2.5:7b
+
+  backend:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    container_name: zhisu-backend
+    env_file: .env
+    environment:
+      APP_ENV: ${APP_ENV:-dev}
+      MYSQL_HOST: mysql
+      MYSQL_PORT: 3306
+      MYSQL_USER: zhisu
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-Zhisu@Db2026}
+      MYSQL_DB: zhisu
+      REDIS_DSN: ${REDIS_DSN:-redis://:Zhisu%40Redis2026@redis:6379/0}
+      QDRANT_URL: http://qdrant:6333
+      OLLAMA_BASE_URL: http://ollama:11434
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      qdrant:
+        condition: service_started
+      ollama:
+        condition: service_started
+    ports:
+      - "8000:8000"
+    restart: unless-stopped
+
+  nginx:
+    image: nginx:alpine
+    container_name: zhisu-nginx
+    ports:
+      - "80:80"
+    volumes:
+      - ./docker/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      - backend
+    restart: unless-stopped
+
 volumes:
+  mysql-data:
   redis-data:
+  qdrant-data:
+  ollama-data:

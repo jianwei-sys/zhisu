@@ -28,15 +28,16 @@
 - ✅ Phase 7：消息/通知域（`msg_thread`/`msg_reply`/`notice`/`notification`）+ WebSocket 实时推送。静态验收通过（22 路由 + ws 1 / 草稿可见性已修 / 公告重发 3→2 已放开）。规格：`docs/phase7-message-spec.md`（2026-10-10 提交 `5a0a00c`）
 - ✅ Phase 8：组织域（`college`/`class_info`/`student_profile`/`teacher_profile`）CRUD + 数据范围 + 种子脚本（新增 8 权限码：四实体细分）。实现完成，待提交。规格：`docs/phase8-org-spec.md`
 
-## 进行中
+## 已完成（2026-10-19 续）
 
-- 🔄 Phase 9：知识库域（`kb_category`/`kb_document`/`kb_chunk`）CRUD + 文档本地切片索引（reindex）+ 角色/楼栋可见性过滤。复用已有 `kb:read`/`kb:manage` 权限（不新增码），新增可选 `seed_kb.py`。规格：`docs/phase9-knowledge-spec.md`
+- ✅ Phase 9：知识库域 CRUD + 文档本地切片索引（reindex）+ 角色/楼栋可见性过滤。静态验收通过（16 路由）。规格：`docs/phase9-knowledge-spec.md`（2026-10-19 提交 `0859c1d`）
 
 ## 规划中（建议顺序，待用户确认）
 
 | Phase | 内容 | 说明 |
 |---|---|---|
-| 10 | AI 模块 | 接 Phase 9 切片做 embedding/向量检索 + LangChain/Graph 对话、智能问答、自动化流（回填 `kb_chunk.vector_id`） |
+| 10.1 | AI 问答库（最小闭环） | LangChain+LangGraph+Qdrant+本地Ollama+memory/prompts/llm；reindex 升级 embedding 回填 vector_id；6 路由。实现完成待动态验收 |
+| 10.2 | AI 自动化流/Agent | 在 10.1 基础上加工具调用/自动化流（扩 LangGraph 节点），预留 |
 | 11 | 前端 React 三端 | 学生/教师/管理员三端（**另立项目**，后端完成后再做） |
 | 12 | 生产化 | Dockerfile / 部署 / 配置管理 / 自动化测试 |
 

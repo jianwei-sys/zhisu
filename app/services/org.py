@@ -1,5 +1,7 @@
+import json
+
 from fastapi import HTTPException
-from sqlalchemy import func, or_, select
+from sqlalchemy import cast, func, JSON, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.org import College, ClassInfo, StudentProfile, TeacherProfile
 from app.services.rbac import ScopeContext
@@ -29,7 +31,7 @@ def _scope_where(stmt, model, scope):
         if scope.scope == 1: return stmt.where(TeacherProfile.user_id == scope.user_id)
         if scope.scope == 4:
             ids = scope.building_ids or [-1]
-            return stmt.where(or_(TeacherProfile.college_id == scope.college_id, func.json_overlaps(TeacherProfile.manage_buildings, ids)))
+            return stmt.where(or_(TeacherProfile.college_id == scope.college_id, func.json_overlaps(TeacherProfile.manage_buildings, cast(literal(json.dumps(ids)), JSON))))
         return stmt.where(False)
     return stmt
 
