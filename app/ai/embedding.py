@@ -55,6 +55,7 @@ def upsert_chunk(
     vec = _embedder().embed_query(content)
     pid = _point_id(doc_id, chunk_index)
     payload = {
+        # 顶层字段：audience / building_scope 是 Qdrant 过滤键，必须留在顶层
         "doc_id": doc_id,
         "chunk_index": chunk_index,
         "audience": [a.strip() for a in audience.split(",") if a.strip()],
@@ -62,6 +63,15 @@ def upsert_chunk(
         "section_title": section_title,
         "category_id": category_id,
         "content": content,
+        # 嵌套字段：QdrantVectorStore 只把 payload["metadata"] 还原成 Document.metadata，
+        # 不平铺进来检索结果里就拿不到 chunk_id（会返回字符串 "None"）
+        "metadata": {
+            "chunk_id": f"{doc_id}:{chunk_index}",
+            "doc_id": doc_id,
+            "chunk_index": chunk_index,
+            "section_title": section_title,
+            "category_id": category_id,
+        },
     }
     _client().upsert(
         COLLECTION,

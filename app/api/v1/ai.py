@@ -56,6 +56,22 @@ def _initial_state(question: str, scope, session_id: str) -> dict:
     }
 
 
+def _chunk_ids(context) -> list[str]:
+    """从检索结果还原切片标识。
+
+    新点：payload["metadata"]["chunk_id"]（形如 "12:3"）。
+    旧点：未重新索引的历史点 metadata 里没有 chunk_id，回退到 langchain_qdrant
+    自动注入的 _id（即 kb_chunk.vector_id 的 uuid5 值），避免返回字符串 "None"。
+    """
+    ids: list[str] = []
+    for doc in context or []:
+        md = getattr(doc, "metadata", None) or {}
+        cid = md.get("chunk_id") or md.get("_id")
+        if cid is not None:
+            ids.append(str(cid))
+    return ids
+
+
 @router.post("/chat")
 async def chat(
     req: ChatReq,
@@ -71,8 +87,7 @@ async def chat(
     )
     answer = result.get("answer") or result["messages"][-1].content
     context = result.get("reranked") or result.get("context", [])
-    chunk_ids = [str(c.metadata.get("chunk_id")) for c in context]
-    return ChatResp(session_id=sess, answer=answer, chunk_ids=chunk_ids)
+    return ChatResp(session_id=sess, answer=answer, chunk_ids=_chunk_ids(context))
 
 
 @router.post("/chat/stream")
@@ -112,7 +127,6 @@ async def chat_stream(
             state = await graph.aget_state(config)
             vals = state.values if state else {}
             context = vals.get("reranked") or vals.get("context", [])
-            chunk_ids = [str(c.metadata.get("chunk_id")) for c in context]
             yield (
                 "data: "
                 + json.dumps(
@@ -120,7 +134,7 @@ async def chat_stream(
                         "type": "done",
                         "session_id": sess,
                         "answer": vals.get("answer", ""),
-                        "chunk_ids": chunk_ids,
+                        "chunk_ids": _chunk_ids(context),
                         "intent": vals.get("intent"),
                         "confidence": vals.get("confidence"),
                         "needs_human": vals.get("needs_human"),
