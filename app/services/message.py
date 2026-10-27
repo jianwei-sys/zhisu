@@ -101,12 +101,17 @@ async def create_notification(db, req):
     db.add(notification)
     await db.commit()
     await db.refresh(notification)
-    await manager.send_to_user(notification.user_id, {
-        "type": "notification",
-        "id": notification.id,
-        "title": notification.title,
-        "content": notification.content,
-    })
+    # 经 Redis Pub/Sub 推送到个人通道 user:{uid}（与 ws.py 鉴权 topic 一致）。
+    # 推送为尽力而为：写库已成功，推送失败不应让接口 500。
+    try:
+        await manager.publish(f"user:{notification.user_id}", {
+            "type": "notification",
+            "id": notification.id,
+            "title": notification.title,
+            "content": notification.content,
+        })
+    except Exception:
+        pass
     return notification
 
 

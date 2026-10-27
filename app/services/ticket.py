@@ -1,3 +1,4 @@
+import logging
 from datetime import datetime
 from random import randint
 
@@ -10,6 +11,17 @@ from app.models.dorm import DormBuilding
 from app.models.system import SysUser
 from app.models.ticket import Ticket, TicketFlow
 from app.services.rbac import ScopeContext
+from app.ws.manager import manager
+
+_log = logging.getLogger(__name__)
+
+
+async def _notify_ticket_room(ticket_id: int, action: str, **extra) -> None:
+    """向工单房间 ticket:{id} 推送事件；推送失败不影响已成功的写库结果。"""
+    try:
+        await manager.publish(f"ticket:{ticket_id}", {"type": "ticket", "action": action, **extra})
+    except Exception:
+        _log.warning("ticket ws push failed ticket_id=%s action=%s", ticket_id, action)
 
 TICKET_NOT_NULL = {"ticket_no", "type", "title", "content", "applicant_id", "status", "priority", "submit_time"}
 TERMINAL = {3, 4, 5}
@@ -62,6 +74,7 @@ async def create_ticket(db, req, user, scope):
     db.add(TicketFlow(ticket_id=ticket.id, action="submit", from_status=None, to_status=1, operator_id=user.id, operator_name=user.real_name))
     await db.commit()
     await db.refresh(ticket)
+    await _notify_ticket_room(ticket.id, "created", status=ticket.status)
     return ticket
 
 
@@ -91,6 +104,7 @@ async def update_ticket(db, ticket_id, req, scope):
         setattr(ticket, key, value)
     ticket.version += 1
     await db.commit(); await db.refresh(ticket)
+    await _notify_ticket_room(ticket.id, "updated", status=ticket.status)
     return ticket
 
 
@@ -123,6 +137,7 @@ async def transition(db, ticket_id, req, scope, user, action):
     ticket.version += 1
     db.add(TicketFlow(ticket_id=ticket.id, action=action, from_status=old, to_status=target, operator_id=user.id, operator_name=user.real_name, opinion=req.opinion))
     await db.commit(); await db.refresh(ticket)
+    await _notify_ticket_room(ticket.id, action, from_status=old, to_status=target, handler_id=ticket.current_handler_id)
     return ticket
 
 
