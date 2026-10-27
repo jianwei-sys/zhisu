@@ -1,0 +1,23 @@
+# 依赖与本地环境（避免把 Windows 版 venv / 密钥打进 Linux 镜像）
+venv/
+.venv/
+.env
+.env.*
+.pytest_cache/
+.mypy_cache/
+__pycache__/
+*.pyc
+
+# 数据与运行时产物
+data/
+uploads/
+
+# 版本控制与工具目录
+.git/
+.gitignore
+.workbuddy/
+
+# 文档与脚本（镜像运行不需要）
+docs/
+scripts/
+*.md

@@ -24,10 +24,12 @@ services:
     restart: unless-stopped
 
   redis:
-    image: redis:7-alpine
+    # 必须用 redis-stack：langgraph-checkpoint-redis 的 RedisSaver 依赖 RediSearch 模块建索引，
+    # 普通 redis:7-alpine 无该模块会导致 AI 对话记忆 setup() 失败并回退内存版。
+    image: redis/redis-stack:7.4.0-v3
     container_name: zhisu-redis
     command: >
-      sh -c "redis-server
+      sh -c "redis-stack-server
       --appendonly yes
       --requirepass ${REDIS_PASSWORD:-Zhisu@Redis2026}
       --maxmemory 256mb
