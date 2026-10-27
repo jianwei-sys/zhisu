@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.numbering import make_serial_no
+from app.models.dorm import DormAssignment
 from app.models.message import MsgReply, MsgThread, Notice, Notification
 from app.models.system import SysRole, SysUser, SysUserRole
 from app.services.rbac import ScopeContext
@@ -96,7 +97,46 @@ async def _get_thread(
     return thread
 
 
-async def create_notification(db, req):
+async def _ensure_can_notify(db, scope: ScopeContext, target_user_id: int) -> None:
+    """站内信发送权限：管理员不限；宿管只能发给管辖楼栋的在住学生。
+
+    原实现没有任何行级校验，任何持 msg:send 的账号都能给任意用户发站内信，
+    包括给自己不发、给全校任何人发；路由里那句 resolve_data_scope 取到的结果
+    被直接丢弃了。
+    """
+    if scope.scope >= 5:
+        return
+    if scope.scope < 4:
+        raise HTTPException(403, "无权发送站内信")
+    if not scope.building_ids:
+        raise HTTPException(403, "未绑定管辖楼栋，无法发送站内信")
+    hit = await db.scalar(
+        select(DormAssignment.id).where(
+            DormAssignment.student_id == target_user_id,
+            DormAssignment.status == 1,
+            DormAssignment.is_deleted.is_(False),
+            DormAssignment.building_id.in_(scope.building_ids),
+        )
+    )
+    if hit is None:
+        raise HTTPException(403, "无权向该用户发送站内信")
+
+
+def _ensure_can_notice(scope: ScopeContext, target_building: list | None) -> None:
+    """公告发布权限：管理员可发全校；宿管只能指定自己管辖的楼栋，且不能发全校。"""
+    if scope.scope >= 5:
+        return
+    if scope.scope < 4:
+        raise HTTPException(403, "无权发布公告")
+    if not target_building:
+        raise HTTPException(403, "仅管理员可发布全校公告")
+    extra = [b for b in target_building if b not in (scope.building_ids or [])]
+    if extra:
+        raise HTTPException(403, f"无权在楼栋 {extra} 发布公告")
+
+
+async def create_notification(db, req, scope: ScopeContext):
+    await _ensure_can_notify(db, scope, req.user_id)
     notification = Notification(**req.model_dump())
     db.add(notification)
     await db.commit()
@@ -155,7 +195,8 @@ async def delete_notification(db, notification_id, scope):
     await db.commit()
 
 
-async def create_notice(db, req, user):
+async def create_notice(db, req, user, scope: ScopeContext):
+    _ensure_can_notice(scope, req.target_building)
     notice = Notice(
         **req.model_dump(),
         publish_status=1,
@@ -338,10 +379,13 @@ async def delete_thread(db, thread_id, scope):
     await db.commit()
 
 
-async def list_replies(db, thread_id, scope):
+async def list_replies(db, thread_id, scope, page=1, size=20):
     thread = await _get_thread(db, thread_id, scope)
-    stmt = select(MsgReply).where(
-        MsgReply.thread_id == thread.id,
-        MsgReply.is_deleted.is_(False),
-    ).order_by(MsgReply.id)
+    stmt = (
+        select(MsgReply)
+        .where(MsgReply.thread_id == thread.id, MsgReply.is_deleted.is_(False))
+        .order_by(MsgReply.id)
+        .limit(size)
+        .offset((page - 1) * size)
+    )
     return list((await db.scalars(stmt)).all())

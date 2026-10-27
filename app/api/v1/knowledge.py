@@ -30,8 +30,8 @@ def _register_category_routes() -> None:
     async def create(req: CategoryCreate, user: SysUser = _u("kb:manage"), db: AsyncSession = Depends(get_db)):
         return await knowledge_svc.create_category(db, req, await resolve_data_scope(user, db))
 
-    async def listing(user: SysUser = _u("kb:read"), db: AsyncSession = Depends(get_db), name: str | None = None, code: str | None = None, page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100)):
-        return await knowledge_svc.list_categories(db, name, code, page, page_size)
+    async def listing(user: SysUser = _u("kb:read"), db: AsyncSession = Depends(get_db), name: str | None = None, code: str | None = None, page: int = Query(1, ge=1), size: int = Query(20, ge=1, le=100)):
+        return await knowledge_svc.list_categories(db, name, code, page, size)
 
     async def detail(category_id: int, user: SysUser = _u("kb:read"), db: AsyncSession = Depends(get_db)):
         return await knowledge_svc.get_category(db, category_id)
@@ -55,8 +55,8 @@ def _register_document_routes() -> None:
     async def create(req: DocumentCreate, user: SysUser = _u("kb:manage"), db: AsyncSession = Depends(get_db)):
         return await knowledge_svc.create_document(db, req, await resolve_data_scope(user, db), user)
 
-    async def listing(user: SysUser = _u("kb:read"), db: AsyncSession = Depends(get_db), category_id: int | None = Query(None, ge=0), keyword: str | None = None, audience: str | None = None, index_status: int | None = Query(None, ge=0, le=3), page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100)):
-        return await knowledge_svc.list_documents(db, await resolve_data_scope(user, db), category_id, keyword, audience, index_status, page, page_size)
+    async def listing(user: SysUser = _u("kb:read"), db: AsyncSession = Depends(get_db), category_id: int | None = Query(None, ge=0), keyword: str | None = None, audience: str | None = None, index_status: int | None = Query(None, ge=0, le=3), page: int = Query(1, ge=1), size: int = Query(20, ge=1, le=100)):
+        return await knowledge_svc.list_documents(db, await resolve_data_scope(user, db), category_id, keyword, audience, index_status, page, size)
 
     async def detail(document_id: int, user: SysUser = _u("kb:read"), db: AsyncSession = Depends(get_db)):
         return await knowledge_svc.get_document(db, document_id, await resolve_data_scope(user, db))
@@ -84,8 +84,8 @@ def _register_chunk_routes() -> None:
     async def create(document_id: int, req: ChunkCreate, user: SysUser = _u("kb:manage"), db: AsyncSession = Depends(get_db)):
         return await knowledge_svc.create_chunk(db, document_id, req, await resolve_data_scope(user, db))
 
-    async def listing(document_id: int, user: SysUser = _u("kb:read"), db: AsyncSession = Depends(get_db), page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100)):
-        return await knowledge_svc.list_chunks(db, document_id, await resolve_data_scope(user, db), page, page_size)
+    async def listing(document_id: int, user: SysUser = _u("kb:read"), db: AsyncSession = Depends(get_db), page: int = Query(1, ge=1), size: int = Query(20, ge=1, le=100)):
+        return await knowledge_svc.list_chunks(db, document_id, await resolve_data_scope(user, db), page, size)
 
     async def detail(chunk_id: int, user: SysUser = _u("kb:read"), db: AsyncSession = Depends(get_db)):
         return await knowledge_svc.get_chunk(db, chunk_id, await resolve_data_scope(user, db))

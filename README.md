@@ -24,11 +24,11 @@ zhisu-client-core/
 │   ├── db/                   # 数据库连接（SQLAlchemy session、Redis 连接池）
 │   ├── models/               # ORM 模型（11 文件，38 张表，按业务域划分）
 │   ├── schemas/              # Pydantic 请求/响应模型
-│   ├── repositories/         # 数据访问层（封装 ORM 查询）
+│   ├── repositories/         # 预留：数据访问层（当前 services 直接用 AsyncSession）
 │   ├── services/             # 业务逻辑层
 │   ├── api/                  # 路由层（APIRouter 挂载点）
 │   ├── ws/                   # WebSocket 通道
-│   ├── tasks/                # 后台任务 / 定时任务
+│   ├── tasks/                # 预留：后台任务 / 定时任务（尚未实现）
 │   └── ai/                   # AI 能力集成（LangGraph 编排 + Qdrant 入库）
 ├── migrations/               # Alembic 数据库迁移
 ├── docker/
@@ -203,16 +203,17 @@ ORM 模型位于 `app/models/`，按**业务域**划分为 9 个文件（外加 
 请求处理自上而下分层，保持单向依赖：
 
 ```
-api/  (路由) → services/ (业务) → repositories/ (数据访问) → models/ (ORM)
+api/  (路由 + 鉴权/权限/数据范围依赖) → services/ (业务规则 + 事务) → models/ (ORM)
                    ↑
                 db/ (session / redis)
-                core/ (config)
+                core/ (config / 响应信封 / 异常 / 编号)
 ```
+
+`repositories/` 与 `tasks/` 目录目前是**预留位**，尚未落地实现：业务查询由 services 直接使用 `AsyncSession` 构造 SQL，没有额外的仓储抽象；定时任务也还没有。保留空目录只是为了让后续拆分有明确的落点，不代表现有代码已经是三层结构。
 
 - `schemas/`：跨层数据契约（Pydantic）；
 - `ws/`：WebSocket 实时通道（Redis Pub/Sub 多实例互通 + 离线补推）；
-- `tasks/`：后台 / 定时任务；
-- `ai/`：AI 能力集成（LangGraph 9 节点编排 + Qdrant + Ollama）。
+- `ai/`：AI 能力集成（LangGraph 编排 + Qdrant + Ollama）。
 
 ## 开发规范
 

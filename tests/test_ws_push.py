@@ -27,6 +27,8 @@ class FakeDB:
 
 
 class DummyReq:
+    user_id = 7
+
     def model_dump(self):
         return {"user_id": 7, "event_type": "sys", "title": "t", "content": "c"}
 
@@ -53,9 +55,14 @@ class WSPushTest(TestCase):
     def test_message_create_notification_pushes_to_user(self):
         captured = {}
         mgr = _make_mgr(captured)
-        # 仅 patch manager（create_notification 内部引用模块级 manager）
+        # 仅 patch manager（create_notification 内部引用模块级 manager）。
+        # 发送方用管理员范围（scope=5）通过 B12 的行级校验，专注验证推送 topic。
+        from app.services.rbac import ScopeContext
+
         with patch.object(message_svc, "manager", mgr):
-            note = asyncio.run(message_svc.create_notification(FakeDB(), DummyReq()))
+            note = asyncio.run(
+                message_svc.create_notification(FakeDB(), DummyReq(), ScopeContext(scope=5))
+            )
         self.assertEqual(note.user_id, 7)
         # 关键：topic 必须是 user:{uid}（与 ws.py 鉴权一致），而非旧的不存在的 send_to_user
         self.assertEqual(captured["topic"], "user:7")

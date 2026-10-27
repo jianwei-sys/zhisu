@@ -227,6 +227,65 @@ class RetrieverFilterTests(unittest.TestCase):
         self.assertEqual(len(flt.should or []), 2)  # 楼栋命中 或 全校通用
 
 
+class MessageScopeTests(unittest.IsolatedAsyncioTestCase):
+    """消息写操作的数据范围校验（B12）：不能给任意用户发信、不能跨楼栋发公告。"""
+
+    def test_student_cannot_publish_notice(self):
+        from app.services.message import _ensure_can_notice
+        from app.services.rbac import ScopeContext
+
+        with self.assertRaises(HTTPException):
+            _ensure_can_notice(ScopeContext(scope=1, user_id=1), [1])
+
+    def test_dorm_manager_cannot_publish_school_wide_notice(self):
+        from app.services.message import _ensure_can_notice
+        from app.services.rbac import ScopeContext
+
+        with self.assertRaises(HTTPException):
+            _ensure_can_notice(ScopeContext(scope=4, building_ids=[1]), None)
+
+    def test_dorm_manager_cannot_target_other_building(self):
+        from app.services.message import _ensure_can_notice
+        from app.services.rbac import ScopeContext
+
+        with self.assertRaises(HTTPException):
+            _ensure_can_notice(ScopeContext(scope=4, building_ids=[1]), [2])
+
+    def test_dorm_manager_can_target_own_building(self):
+        from app.services.message import _ensure_can_notice
+        from app.services.rbac import ScopeContext
+
+        _ensure_can_notice(ScopeContext(scope=4, building_ids=[1]), [1])  # 不抛异常
+
+    def test_admin_can_publish_school_wide_notice(self):
+        from app.services.message import _ensure_can_notice
+        from app.services.rbac import ScopeContext
+
+        _ensure_can_notice(ScopeContext(scope=5), None)
+
+    async def test_student_cannot_send_notification(self):
+        from app.services.message import _ensure_can_notify
+        from app.services.rbac import ScopeContext
+
+        with self.assertRaises(HTTPException):
+            await _ensure_can_notify(AsyncMock(), ScopeContext(scope=1, user_id=1), 2)
+
+    async def test_dorm_manager_cannot_notify_outside_buildings(self):
+        from app.services.message import _ensure_can_notify
+        from app.services.rbac import ScopeContext
+
+        db = AsyncMock()
+        db.scalar.return_value = None  # 目标用户不在管辖楼栋有在住记录
+        with self.assertRaises(HTTPException):
+            await _ensure_can_notify(db, ScopeContext(scope=4, building_ids=[1]), 2)
+
+    async def test_admin_can_notify_anyone(self):
+        from app.services.message import _ensure_can_notify
+        from app.services.rbac import ScopeContext
+
+        await _ensure_can_notify(AsyncMock(), ScopeContext(scope=5), 2)  # 不抛异常
+
+
 class UtilityPricingTests(unittest.TestCase):
     """阶梯计费口径（B06）：累进分段 + 免费额度取第一档。"""
 

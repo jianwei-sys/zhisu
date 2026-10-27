@@ -33,8 +33,8 @@ async def create_notification(
     user: SysUser = _user("msg:send"),
     db: AsyncSession = Depends(get_db),
 ):
-    await resolve_data_scope(user, db)
-    return await message_svc.create_notification(db, req)
+    scope = await resolve_data_scope(user, db)
+    return await message_svc.create_notification(db, req, scope)
 
 
 @router.get("/notifications", response_model=list[NotificationOut])
@@ -97,8 +97,8 @@ async def create_notice(
     user: SysUser = _user("msg:send"),
     db: AsyncSession = Depends(get_db),
 ):
-    await resolve_data_scope(user, db)
-    return await message_svc.create_notice(db, req, user)
+    scope = await resolve_data_scope(user, db)
+    return await message_svc.create_notice(db, req, user, scope)
 
 
 @router.get("/notices", response_model=list[NoticeOut])
@@ -179,7 +179,7 @@ async def create_thread(
     user: SysUser = _user("msg:send"),
     db: AsyncSession = Depends(get_db),
 ):
-    await resolve_data_scope(user, db)
+    # 留言会话的归属由 publisher_id 决定，无需数据范围过滤
     return await message_svc.create_thread(db, req, user)
 
 
@@ -255,6 +255,8 @@ async def list_replies(
     thread_id: int,
     user: SysUser = _user("msg:read"),
     db: AsyncSession = Depends(get_db),
+    page: int = Query(1, ge=1),
+    size: int = Query(20, ge=1, le=100),
 ):
     scope = await resolve_data_scope(user, db)
-    return await message_svc.list_replies(db, thread_id, scope)
+    return await message_svc.list_replies(db, thread_id, scope, page, size)
