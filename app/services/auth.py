@@ -184,8 +184,11 @@ async def rotate_refresh(refresh_token: str, db: AsyncSession) -> RefreshResult:
         raise BizException(ErrCode.UNAUTHORIZED, "用户不存在或已禁用", http_status=401)
 
     family_key = f"auth:family:{fam}"
-    # 泄露判定：该 refresh jti 已不在家族集合（被消费过或重放）→ 整族作废
-    if not await redis.sismember(family_key, jti):
+    # 泄露判定：直接尝试移除该 refresh jti，srem 的返回值即「是否由本次请求消费掉」。
+    # 原实现先 sismember 再 srem，两步之间并发请求可能同时通过检查 → 双令牌；
+    # 改为以 srem 返回值判定后，检查与消费合并为一次原子操作，竞态窗口消失。
+    consumed = await redis.srem(family_key, jti)
+    if not consumed:
         members = await redis.smembers(family_key) or []
         for m in members:
             await redis.set(f"auth:bl:{m}", "1", ex=settings.JWT_REFRESH_TTL)
@@ -195,8 +198,7 @@ async def rotate_refresh(refresh_token: str, db: AsyncSession) -> RefreshResult:
             ErrCode.UNAUTHORIZED, "检测到凭证复用，已终止所有会话", http_status=401
         )
 
-    # 正常续期：消费旧 refresh jti，保留同族（access 仍可被登出黑名单）
-    await redis.srem(family_key, jti)
+    # 正常续期：旧 refresh 已在上面被消费，保留同族（access 仍可被登出黑名单）
     return await issue_token_pair(user, db, family_id=fam)
 
 

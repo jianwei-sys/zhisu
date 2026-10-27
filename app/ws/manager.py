@@ -26,6 +26,11 @@ from app.db.redis import redis as _global_redis
 
 OFFLINE_CAP = 50
 INSTANCE_ID = uuid.uuid4().hex
+# 在线集合的存活时间：实例崩溃时不会走 stop()，sadd 留下的 INSTANCE_ID 会永久残留，
+# 导致 publish 误判「有人在线」→ 消息既不走实时也进不了离线队列，用户永远收不到。
+# 因此给 ws:online:{topic} 设 TTL，并由保活任务周期续期。
+ONLINE_TTL = 90
+HEARTBEAT_INTERVAL = 30
 
 
 class TopicConnectionManager:
@@ -36,18 +41,27 @@ class TopicConnectionManager:
         self._local: dict[str, set[WebSocket]] = {}  # topic -> 本实例的 sockets
         self._pubsub = None
         self._listener_task: asyncio.Task | None = None
+        self._heartbeat_task: asyncio.Task | None = None
         self._subscribed: set[str] = set()
         self._lock = asyncio.Lock()
 
     # —— 生命周期 ——
     async def start(self) -> None:
-        """应用启动时调用：建立 pubsub 监听协程。"""
+        """应用启动时调用：建立 pubsub 监听协程与在线集合保活协程。"""
         if self._listener_task is not None:
             return
         self._pubsub = self._redis.pubsub()
         self._listener_task = asyncio.create_task(self._listen())
+        self._heartbeat_task = asyncio.create_task(self._refresh_online())
 
     async def stop(self) -> None:
+        if self._heartbeat_task is not None:
+            self._heartbeat_task.cancel()
+            try:
+                await self._heartbeat_task
+            except (asyncio.CancelledError, Exception):
+                pass
+            self._heartbeat_task = None
         if self._listener_task is not None:
             self._listener_task.cancel()
             try:
@@ -88,6 +102,7 @@ class TopicConnectionManager:
         await websocket.accept()
         self._local.setdefault(topic, set()).add(websocket)
         await self._redis.sadd(f"ws:online:{topic}", INSTANCE_ID)
+        await self._redis.expire(f"ws:online:{topic}", ONLINE_TTL)
         await self._subscribe(topic)
 
         # 原子地取出并清空离线队列
@@ -152,6 +167,19 @@ class TopicConnectionManager:
                 break
             except Exception:
                 await asyncio.sleep(0.5)
+
+    # —— 在线集合保活（配合 ONLINE_TTL，清理崩溃实例的残留登记）——
+    async def _refresh_online(self) -> None:
+        while True:
+            try:
+                await asyncio.sleep(HEARTBEAT_INTERVAL)
+            except asyncio.CancelledError:
+                break
+            for topic in list(self._local):
+                try:
+                    await self._redis.expire(f"ws:online:{topic}", ONLINE_TTL)
+                except Exception:
+                    pass
 
 
 manager = TopicConnectionManager(_global_redis)

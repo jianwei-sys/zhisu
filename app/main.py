@@ -13,6 +13,7 @@ import logging
 import uuid
 from contextlib import asynccontextmanager
 
+import httpx
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -138,9 +139,23 @@ async def root():
     return {"msg": "智宿 API", "docs": "/docs", "health": "/health"}
 
 
+async def _probe_http(url: str, timeout: float = 2.0) -> bool:
+    """轻量探活：2xx 视为可用，异常或超时一并视为不可用。"""
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            resp = await client.get(url)
+        return resp.status_code < 400
+    except Exception:
+        return False
+
+
 @app.get("/health")
-async def health():
-    """检查应用依赖，依赖不可用时返回 503。"""
+async def health(deep: bool = False):
+    """检查应用依赖，依赖不可用时返回 503。
+
+    默认只探 MySQL 与 Redis（基线依赖）；
+    deep=1 时追加 Qdrant 与 Ollama（AI 问答依赖），供编排/巡检使用。
+    """
     checks = {"mysql": False, "redis": False}
     try:
         await redis.ping()
@@ -154,12 +169,17 @@ async def health():
     except Exception:
         pass
 
+    if deep:
+        checks["qdrant"] = await _probe_http(f"{settings.QDRANT_URL}/collections")
+        checks["ollama"] = await _probe_http(f"{settings.OLLAMA_BASE_URL}/api/tags")
+
     healthy = all(checks.values())
     return JSONResponse(
         status_code=200 if healthy else 503,
         content={
             "status": "ok" if healthy else "degraded",
             "app_env": settings.APP_ENV,
+            "deep": deep,
             "checks": checks,
         },
     )

@@ -30,26 +30,36 @@ def get_vectorstore() -> QdrantVectorStore:
 def build_payload_filter(scope) -> models.Filter:
     """由 ScopeContext 推导 Qdrant Filter。
 
-    - 角色：student/teacher 由 scope 推导；audience 含该角色或 "all" 的切片可见
-    - scope>=4（宿管）且 building_ids 非空：叠加 building_scope 命中 或 空（全校通用）
-      二者其一即可见，用 should 表达 OR 语义
+    受众规则（audience）：
+    - scope 1（本人，学生）：可见 audience 含 student 或 all 的切片
+    - scope 2/3（本班 / 本院，教师视角）：可见 audience 含 teacher 或 all 的切片
+    - scope >= 4（宿管 / 管理员）：**不做受众过滤**。原实现把所有非 1、3 的范围都
+      当成 teacher，等于让管理员只能检索 teacher 内容，学生专属文档（如《学生宿舍
+      安全须知》）直接被过滤掉，管理员问业务问题时检索不到正解。
+
+    楼栋规则（building_scope）：scope>=4 且能解析出楼栋时，命中该楼栋或范围内为空的
+    切片可见，用 should 表达 OR 语义；管理员（scope 5）building_ids 为空，不加此条件。
     """
-    role = "student" if scope.scope in (1, 3) else "teacher"
-    must = [
-        models.FieldCondition(
-            key="audience",
-            match=models.MatchAny(any=[role, "all"]),
+    must: list[models.Condition] = []
+    if scope.scope < 4:
+        role = "student" if scope.scope == 1 else "teacher"
+        must.append(
+            models.FieldCondition(
+                key="audience",
+                match=models.MatchAny(any=[role, "all"]),
+            )
         )
-    ]
-    flt = models.Filter(must=must)
+    flt = models.Filter(must=must or None)
     if scope.scope >= 4 and scope.building_ids:
-        # 楼栋命中 或 空 building_scope（全校通用）二者其一即可见
+        # 楼栋命中 或 空 building_scope（全校通用）二者其一即可见。
+        # 注意：qdrant-client 里没有 models.IsEmpty，空值条件是 IsEmptyCondition
+        # 包 PayloadField，写成 IsEmpty 会在宿管检索时直接抛 AttributeError。
         flt.should = [
             models.FieldCondition(
                 key="building_scope",
                 match=models.MatchAny(any=list(scope.building_ids)),
             ),
-            models.IsEmpty(key="building_scope"),
+            models.IsEmptyCondition(is_empty=models.PayloadField(key="building_scope")),
         ]
     return flt
 

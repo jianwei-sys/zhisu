@@ -1,11 +1,13 @@
 import hashlib
 import logging
+import time
 from dataclasses import dataclass, field
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.db.redis import redis
 from app.models.dorm import DormAssignment, DormBuilding, DormRoom
 from app.models.org import StudentProfile, TeacherProfile
 from app.models.system import (
@@ -18,6 +20,41 @@ from app.models.system import (
 
 logger = logging.getLogger(__name__)
 
+# 权限码缓存：每次鉴权都要三表 join，QPS 上来后是最稳的热点。
+# 用短 TTL + 变更时主动失效，避免脏权限；Redis 不可用时自动退化为直查数据库。
+PERM_CACHE_TTL = 60
+PERM_CACHE_KEY = "auth:perms:{uid}"
+
+# 熔断：Redis 不可达时，单次连接失败的代价是秒级（实测约 2s）。若不短路，
+# 每个鉴权请求都要付这个代价，Redis 挂掉反而把接口拖到不可用。
+# 失败后 30 秒内直接跳过缓存层直查数据库，到期再试一次。
+_CACHE_DOWN_UNTIL = 0.0
+_CACHE_COOLDOWN = 30.0
+
+
+def _cache_ready() -> bool:
+    return time.time() >= _CACHE_DOWN_UNTIL
+
+
+def _cache_mark_down() -> None:
+    global _CACHE_DOWN_UNTIL
+    _CACHE_DOWN_UNTIL = time.time() + _CACHE_COOLDOWN
+
+
+def _perm_cache_key(user_id: int) -> str:
+    return PERM_CACHE_KEY.format(uid=user_id)
+
+
+async def invalidate_permission_cache(user_id: int) -> None:
+    """删除某用户的权限码缓存；失败只记日志，不影响主流程。"""
+    if not _cache_ready():
+        return
+    try:
+        await redis.delete(_perm_cache_key(user_id))
+    except Exception as exc:  # noqa: BLE001 - 缓存失效失败不能影响鉴权
+        _cache_mark_down()
+        logger.debug("permission cache invalidate failed user=%s: %s", user_id, exc)
+
 
 def hash_permission_codes(codes: set[str]) -> str:
     """权限快照哈希，用于令牌即时失效（设计 7.1 perms_hash）。"""
@@ -26,6 +63,8 @@ def hash_permission_codes(codes: set[str]) -> str:
 
 async def recompute_user_perms_hash(user_id: int, db: AsyncSession) -> None:
     """角色/权限变更后重算该用户的权限快照，使旧 token 即时失效。"""
+    # 先失效缓存，保证下面读到的是变更后的最新权限
+    await invalidate_permission_cache(user_id)
     codes = await get_user_permission_codes(user_id, db)
     user = await db.get(SysUser, user_id)
     if user is None:
@@ -55,7 +94,34 @@ async def _get_user_with_roles(user_id: int, db: AsyncSession) -> SysUser | None
 
 
 async def get_user_permission_codes(user_id: int, db: AsyncSession) -> set[str]:
-    """查询用户的全部权限码；管理员角色直接获得通配权限。"""
+    """查询用户的全部权限码；优先读 Redis 缓存，未命中再走数据库。
+
+    缓存为 SET 结构，空权限不写缓存（否则「无权限」与「未缓存」无法区分）。
+    Redis 异常一律退化为直查数据库，鉴权不因缓存层故障而失败。
+    """
+    key = _perm_cache_key(user_id)
+    cached = None
+    if _cache_ready():
+        try:
+            cached = await redis.smembers(key)
+        except Exception:  # noqa: BLE001
+            _cache_mark_down()
+            cached = None
+    if cached:
+        return set(cached)
+
+    codes = await _load_user_permission_codes(user_id, db)
+    if codes and _cache_ready():
+        try:
+            await redis.sadd(key, *codes)
+            await redis.expire(key, PERM_CACHE_TTL)
+        except Exception:  # noqa: BLE001
+            _cache_mark_down()
+    return codes
+
+
+async def _load_user_permission_codes(user_id: int, db: AsyncSession) -> set[str]:
+    """从数据库加载权限码（缓存未命中时的唯一数据来源）。"""
     role_stmt = (
         select(SysRole.role_code)
         .join(SysUserRole, SysUserRole.role_id == SysRole.id)

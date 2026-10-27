@@ -85,3 +85,25 @@ def delete_chunk_point(doc_id: int, chunk_index: int) -> None:
         COLLECTION,
         points_selector=models.PointIdsList(points=[_point_id(doc_id, chunk_index)]),
     )
+
+
+def delete_doc_points(doc_id: int) -> None:
+    """删除某文档的全部切片点（重建索引前清理旧向量用）。
+
+    按 payload 里的 doc_id 过滤，无需事先知道切片数量；集合不存在时先建空集合，
+    避免重建索引第一步就因 collection not found 失败。
+    """
+    ensure_collection()
+    _client().delete(
+        COLLECTION,
+        points_selector=models.FilterSelector(
+            filter=models.Filter(
+                must=[
+                    models.FieldCondition(
+                        key="doc_id",
+                        match=models.MatchValue(value=doc_id),
+                    )
+                ]
+            )
+        ),
+    )

@@ -1,12 +1,12 @@
 import time
 from datetime import datetime
-from random import randint
 
 from fastapi import HTTPException
 from sqlalchemy import JSON, cast, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.numbering import make_serial_no
 from app.models.message import MsgReply, MsgThread, Notice, Notification
 from app.models.system import SysRole, SysUser, SysUserRole
 from app.services.rbac import ScopeContext
@@ -231,14 +231,17 @@ async def delete_notice(db, notice_id, scope):
 
 
 async def create_thread(db, req, user):
+    # 编号改为「日期 + 自增主键」，先落库拿 id 再回填，避免时间戳+随机数的撞号
     thread = MsgThread(
-        thread_no=f"T{int(time.time() * 1000)}{randint(100, 999)}",
+        thread_no="",
         publisher_id=user.id,
         publisher_name=user.real_name,
         status=1,
         **req.model_dump(),
     )
     db.add(thread)
+    await db.flush()
+    thread.thread_no = make_serial_no("T", thread.id)
     await db.commit()
     await db.refresh(thread)
     return thread

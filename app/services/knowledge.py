@@ -1,3 +1,4 @@
+import asyncio
 import json
 import re
 from datetime import datetime
@@ -368,12 +369,25 @@ async def reindex_document(db, document_id, scope, user):
     document.update_by = user.id
     await db.commit()
     await db.refresh(document)
-    # Phase 10：切片 embedding 入库 Qdrant，并回填 vector_id
-    try:
-        from app.ai.embedding import upsert_chunk
+    # Phase 10：重建索引前先清掉该文档在 Qdrant 的旧向量。
+    # 不做这一步，切片数量变少后旧 point 会留在库里，检索仍会命中已删除内容。
+    from app.ai.embedding import delete_doc_points, upsert_chunk
 
+    try:
+        await asyncio.to_thread(delete_doc_points, document.id)
+    except Exception as e:  # 清不干净就别继续堆新的，直接标记失败
+        document.index_status = 3
+        document.index_error = f"清理旧向量失败：{str(e)[:400]}"
+        await db.commit()
+        await db.refresh(document)
+        return document
+
+    # 切片 embedding 入库 Qdrant，并回填 vector_id。
+    # 嵌入与 Qdrant 都是同步客户端，放进线程池执行，避免切片多时阻塞事件循环。
+    try:
         for ch in new_chunks:
-            pid = upsert_chunk(
+            pid = await asyncio.to_thread(
+                upsert_chunk,
                 doc_id=document.id,
                 chunk_index=ch.chunk_index,
                 content=ch.content,

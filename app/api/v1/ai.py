@@ -48,6 +48,7 @@ def _initial_state(question: str, scope, session_id: str) -> dict:
         "standalone": "",
         "intent": "",
         "input_safe": True,
+        "retrieval_failed": False,
         "reranked": [],
         "answer": "",
         "confidence": 1.0,

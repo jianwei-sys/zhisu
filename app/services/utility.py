@@ -1,12 +1,12 @@
 from calendar import monthrange
 from datetime import date, datetime, timedelta
 from decimal import Decimal, ROUND_HALF_UP
-from random import randint
 
 from fastapi import HTTPException
 from sqlalchemy import exists, false, func, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.numbering import make_serial_no
 from app.models.dorm import DormRoom
 from app.models.utility import UtilBill, UtilMeter, UtilPayment, UtilPrice, UtilReading
 from app.services.rbac import ScopeContext
@@ -200,23 +200,74 @@ def _period_dates(period: str) -> tuple[date, date]:
     return first, date(year, month, monthrange(year, month)[1])
 
 
-async def _active_price(db, price_type: int, first: date, last: date):
-    return await db.scalar(select(UtilPrice).where(
-        UtilPrice.price_type == price_type,
-        UtilPrice.effective_date <= last,
-        or_(UtilPrice.expire_date.is_(None), UtilPrice.expire_date >= first),
-        UtilPrice.status == 1,
-        UtilPrice.is_deleted.is_(False),
-    ).order_by(UtilPrice.tier_no, UtilPrice.id))
+async def _active_prices(db, price_type: int, first: date, last: date) -> list[UtilPrice]:
+    """取该类型在一个账期内生效的全部价目档位，按档序号升序。
+
+    同一档位可能存在多条历史版本（生效日期不同），这里按 tier_no 只保留
+    effective_date 最新的一条，避免重复计价。
+    """
+    rows = list((await db.scalars(
+        select(UtilPrice).where(
+            UtilPrice.price_type == price_type,
+            UtilPrice.effective_date <= last,
+            or_(UtilPrice.expire_date.is_(None), UtilPrice.expire_date >= first),
+            UtilPrice.status == 1,
+            UtilPrice.is_deleted.is_(False),
+        ).order_by(UtilPrice.tier_no, UtilPrice.effective_date.desc(), UtilPrice.id.desc())
+    )).all())
+    picked: dict[int, UtilPrice] = {}
+    for row in rows:
+        picked.setdefault(int(row.tier_no or 1), row)
+    return [picked[k] for k in sorted(picked)]
+
+
+def _calc_tiered(amount: Decimal, prices: list[UtilPrice]) -> tuple[Decimal, Decimal]:
+    """按阶梯累进计算（免费额度, 费用）。
+
+    口径（与常见居民水电价一致）：
+    - 免费额度取第一档的 free_quota，视为月度总免量，只扣一次；
+    - 计费基数为「用量 - 免费额度」，再按各档 [tier_start, tier_end) 分段累加，
+      tier_end 为空表示该档无上限（最后一档）；
+    - 档位重叠不会重复计算（每段只用自身的区间宽度）；档位有缺口时缺口段视为不计费。
+    未配置档位时退化为单一单价 = 第一档单价 × 用量 - 免费额度，与旧行为一致。
+    """
+    if not prices:
+        return Decimal("0.00"), Decimal("0.00")
+
+    quota = _money(prices[0].free_quota or 0)
+    free = min(quota, amount)
+    billable = max(Decimal("0.00"), amount - quota)
+
+    fee = Decimal("0.00")
+    for price in prices:
+        start = Decimal(str(price.tier_start or 0))
+        end = Decimal(str(price.tier_end)) if price.tier_end is not None else None
+        if end is None:
+            span = max(Decimal("0.00"), billable - start)
+        else:
+            span = max(Decimal("0.00"), min(billable, end) - start)
+        if span:
+            fee += span * Decimal(str(price.unit_price or 0))
+    return free, _money(fee)
 
 
 async def generate_bill(db, req, scope, user):
     room = await _get_room(db, req.room_id, scope)
+    # 用房间行锁把「查重 + 插入」串行化：并发同房间出账时后到的事务会等待，
+    # 等前者提交后再查重即可看到已存在的账单，返回 409 而不是插入重复账单。
+    # 不依赖唯一索引，软删除的账单不会妨碍重新出账。
+    await db.execute(
+        select(DormRoom.id)
+        .where(DormRoom.id == room.id, DormRoom.is_deleted.is_(False))
+        .with_for_update()
+    )
     duplicate_stmt = _util_scope_where(select(UtilBill.id), UtilBill.building_id, scope).where(
         UtilBill.room_id == room.id,
         UtilBill.period == req.period,
         UtilBill.is_deleted.is_(False),
-    )
+    ).with_for_update()
+    # 查重也走锁定读：MySQL 默认 REPEATABLE READ，普通 SELECT 读的是事务快照，
+    # 拿不到「等锁期间别人刚提交的账单」，必须用加锁读才看得到最新已提交数据。
     if await db.scalar(duplicate_stmt) is not None:
         raise HTTPException(409, "该账期账单已存在")
     usage_rows = await db.execute(select(
@@ -231,22 +282,14 @@ async def generate_bill(db, req, scope, user):
     water_usage = usage.get(1, Decimal("0.00"))
     electric_usage = usage.get(2, Decimal("0.00"))
     first, last = _period_dates(req.period)
-    water_price = await _active_price(db, 1, first, last)
-    electric_price = await _active_price(db, 2, first, last)
+    water_prices = await _active_prices(db, 1, first, last)
+    electric_prices = await _active_prices(db, 2, first, last)
 
-    def calculate(amount, price):
-        if price is None:
-            return Decimal("0.00"), Decimal("0.00")
-        quota = _money(price.free_quota)
-        free = min(quota, amount)
-        fee = _money(max(Decimal("0"), amount - quota) * Decimal(str(price.unit_price or 0)))
-        return free, fee
-
-    free_water, water_fee = calculate(water_usage, water_price)
-    free_electric, electric_fee = calculate(electric_usage, electric_price)
+    free_water, water_fee = _calc_tiered(water_usage, water_prices)
+    free_electric, electric_fee = _calc_tiered(electric_usage, electric_prices)
     total_fee = _money(water_fee + electric_fee)
     bill = UtilBill(
-        bill_no=f"U{datetime.now():%Y%m%d%H%M%S}{randint(100,999)}",
+        bill_no="",
         room_id=room.id,
         building_id=room.building_id,
         period=req.period,
@@ -266,6 +309,9 @@ async def generate_bill(db, req, scope, user):
         create_by=user.id,
     )
     db.add(bill)
+    await db.flush()
+    # 账期形如 2026-10，编号用「U + 账期 + 主键」：账单号按账期归组，且不会撞号
+    bill.bill_no = make_serial_no("U", bill.id, date_part=req.period.replace("-", ""))
     await db.commit()
     await db.refresh(bill)
     return bill

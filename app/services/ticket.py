@@ -1,11 +1,11 @@
 import logging
 from datetime import datetime
-from random import randint
 
 from fastapi import HTTPException
 from sqlalchemy import exists, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.numbering import make_serial_no
 from app.models.org import StudentProfile
 from app.models.dorm import DormBuilding
 from app.models.system import SysUser
@@ -68,9 +68,11 @@ async def create_ticket(db, req, user, scope):
     await _validate_building(db, req.target_building_id)
     _check_target_scope(scope, req.target_building_id)
     data = req.model_dump()
-    ticket = Ticket(ticket_no=f"R{datetime.now():%Y%m%d%H%M%S}{randint(100,999)}", type=4, status=1, applicant_id=user.id, applicant_name=user.real_name, **data)
+    # 编号改为「日期 + 自增主键」：先落库拿 id 再回填，避免时间戳+随机数的撞号
+    ticket = Ticket(ticket_no="", type=4, status=1, applicant_id=user.id, applicant_name=user.real_name, **data)
     db.add(ticket)
     await db.flush()
+    ticket.ticket_no = make_serial_no("R", ticket.id)
     db.add(TicketFlow(ticket_id=ticket.id, action="submit", from_status=None, to_status=1, operator_id=user.id, operator_name=user.real_name))
     await db.commit()
     await db.refresh(ticket)

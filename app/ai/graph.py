@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 import time
 from typing import Annotated, Any, Literal, TypedDict
@@ -35,12 +36,26 @@ from app.ai.memory import get_checkpointer
 from app.ai.retriever import retrieve
 
 PROMPT_DIR = Path(__file__).parent / "prompts"
+logger = logging.getLogger(__name__)
 
 INTENTS = {"kb_qa", "small_talk", "out_of_scope", "needs_human"}
 
 # —— 意图分类缓存（仅缓存稳定的意图枚举；不缓存护栏，防绕过注入）——
+# 有容量上限：常驻进程里问题表述不断增长，无界字典会一直涨且过期项不回收。
 _INTENT_CACHE: dict[str, tuple[float, str]] = {}
 _INTENT_TTL = 600  # 秒
+_INTENT_CACHE_MAX = 2048
+
+
+def _intent_cache_evict() -> None:
+    """清理过期项；仍超上限时按插入顺序淘汰最早的一批。"""
+    if len(_INTENT_CACHE) <= _INTENT_CACHE_MAX:
+        return
+    now = time.time()
+    for key in [k for k, (ts, _) in _INTENT_CACHE.items() if now - ts >= _INTENT_TTL]:
+        _INTENT_CACHE.pop(key, None)
+    while len(_INTENT_CACHE) > _INTENT_CACHE_MAX:
+        _INTENT_CACHE.pop(next(iter(_INTENT_CACHE)), None)
 
 
 def _load(name: str) -> str:
@@ -86,6 +101,7 @@ def _intent_cache_get(key: str) -> str | None:
 
 def _intent_cache_set(key: str, intent: str) -> None:
     _INTENT_CACHE[key] = (time.time(), intent)
+    _intent_cache_evict()
 
 
 class State(TypedDict):
@@ -97,6 +113,7 @@ class State(TypedDict):
     session_id: str
     intent: str
     input_safe: bool
+    retrieval_failed: bool
     reranked: list
     answer: str
     confidence: float
@@ -151,8 +168,17 @@ async def _classify_and_screen(state: State) -> dict:
 
 
 async def _retrieve(state: State) -> dict:
-    docs = retrieve(state["standalone"], state["scope"], k=5)
-    return {"context": docs}
+    """向量检索。Qdrant / 嵌入服务不可用时降级为空上下文，不抛给上层。
+
+    之前这里没有兜底，Qdrant 或 Ollama 一抖动异常就穿透 graph.ainvoke，
+    /ai/chat 直接 500；与「全节点优雅降级」的设计声明不符。
+    """
+    try:
+        docs = retrieve(state["standalone"], state["scope"], k=5)
+    except Exception as exc:  # noqa: BLE001 - 检索失败必须降级而非中断
+        logger.warning("retrieve failed, degraded to empty context: %s", exc)
+        return {"context": [], "retrieval_failed": True}
+    return {"context": docs, "retrieval_failed": False}
 
 
 async def _rerank(state: State) -> dict:
@@ -192,10 +218,23 @@ def _parse_int_list(s: str) -> list[int]:
 
 
 async def _generate(state: State) -> dict:
+    """生成答案。无可用切片或模型异常时给出兜底话术，不编造、不外抛。
+
+    - 检索服务异常：明确告知稍后再试
+    - 检索为空（含数据范围过滤后为空）：明确告知没查到，避免无依据作答
+    - 模型调用异常：转人工
+    """
+    docs = state.get("reranked") or state.get("context", [])
+    if state.get("retrieval_failed"):
+        msg = "知识库检索服务暂时不可用，请稍后再试；如情况紧急，可直接联系宿舍管理中心或提交工单。"
+        return {"answer": msg, "messages": [AIMessage(content=msg)], "needs_human": True}
+    if not docs:
+        msg = "抱歉，知识库中没有检索到与该问题相关的内容。可以换个说法再问，或者联系宿舍管理中心。"
+        return {"answer": msg, "messages": [AIMessage(content=msg)], "needs_human": True}
+
     llm = get_llm(streaming=True)
     qa_tmpl = PromptTemplate.from_template(_load("qa_prompt.txt"))
     system = _load("system_prompt.txt")
-    docs = state.get("reranked") or state.get("context", [])
     context = "\n---\n".join(d.page_content for d in docs)
     history = _history_text(state.get("messages", []))
     prompt = qa_tmpl.invoke(
@@ -207,11 +246,20 @@ async def _generate(state: State) -> dict:
         }
     )
     parts: list[str] = []
-    async for chunk in llm.astream(prompt):
-        content = chunk.content if hasattr(chunk, "content") else ""
-        if content:
-            parts.append(content)
+    try:
+        async for chunk in llm.astream(prompt):
+            content = chunk.content if hasattr(chunk, "content") else ""
+            if content:
+                parts.append(content)
+    except Exception as exc:  # noqa: BLE001 - 模型异常降级转人工
+        logger.warning("generate failed, handoff to human: %s", exc)
+        msg = "抱歉，智能问答暂时不可用，已为您转接人工，请稍候。"
+        return {"answer": msg, "messages": [AIMessage(content=msg)], "needs_human": True}
+
     answer = "".join(parts).strip()
+    if not answer:
+        msg = "抱歉，我没有生成有效回答，请换个问法再试，或联系宿舍管理中心。"
+        return {"answer": msg, "messages": [AIMessage(content=msg)], "needs_human": True}
     return {"answer": answer, "messages": [AIMessage(content=answer)]}
 
 

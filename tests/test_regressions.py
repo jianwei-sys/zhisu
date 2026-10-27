@@ -28,7 +28,12 @@ class ScalarResult:
 
 class AuthRegressionTests(unittest.IsolatedAsyncioTestCase):
     async def test_refresh_token_is_consumed_only_once(self):
-        """同一 refresh 首次可续期；复用（已不在 family 集合）触发整族作废。"""
+        """同一 refresh 首次可续期；复用（srem 已删不到该 jti）触发整族作废。
+
+        实现已改为「以 srem 返回值判定消费」的原子写法，故这里模拟 srem 的返回值，
+        并且必须把 redis 的 set/delete 一并 patch：重放分支会用到它们，漏 patch 就会
+        打真实 Redis，用例既依赖外部服务、又会被执行顺序影响（FakeRedis 泄漏时才绿）。
+        """
         user = SysUser(id=1, username="admin", password_hash="hash", status=1)
         db = AsyncMock()
         db.execute.return_value = ScalarResult(user)
@@ -39,14 +44,16 @@ class AuthRegressionTests(unittest.IsolatedAsyncioTestCase):
                 "app.services.auth.decode_token",
                 return_value={"type": "refresh", "jti": "jti-1", "sub": "1", "fam": fam},
             ),
+            # 第一次 srem=1（本请求消费成功）；之后为 0（重放：家族集合已删/在线集合清理）
             patch(
-                "app.services.auth.redis.sismember",
-                new=AsyncMock(side_effect=[1, 0]),
-            ) as sismember,
-            patch("app.services.auth.redis.srem", new=AsyncMock()) as srem,
+                "app.services.auth.redis.srem",
+                new=AsyncMock(side_effect=[1, 0, 0]),
+            ) as srem,
             patch("app.services.auth.redis.sadd", new=AsyncMock()),
             patch("app.services.auth.redis.expire", new=AsyncMock()),
             patch("app.services.auth.redis.smembers", new=AsyncMock(return_value=[])),
+            patch("app.services.auth.redis.set", new=AsyncMock()),
+            patch("app.services.auth.redis.delete", new=AsyncMock()) as fam_delete,
             patch(
                 "app.services.auth.issue_token_pair",
                 new=AsyncMock(return_value="new-pair"),
@@ -60,9 +67,10 @@ class AuthRegressionTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(results.count("new-pair"), 1)
         self.assertEqual(sum(isinstance(r, BizException) for r in results), 1)
-        self.assertEqual(sismember.await_count, 2)
+        self.assertGreaterEqual(srem.await_count, 2)
         issue.assert_awaited_once_with(user, db, family_id=fam)
-        srem.assert_awaited()
+        # 重放分支必须整族作废（删家族集合）
+        fam_delete.assert_awaited()
 
 
 class RbacRegressionTests(unittest.IsolatedAsyncioTestCase):
@@ -181,6 +189,112 @@ class AiThreadScopeTests(unittest.TestCase):
             _thread_config(alice, "same-session")["configurable"]["thread_id"],
             _thread_config(bob, "same-session")["configurable"]["thread_id"],
         )
+
+
+class RetrieverFilterTests(unittest.TestCase):
+    """知识库受众过滤（B18）：管理员/宿管不能被当成 teacher 而漏掉学生专属文档。"""
+
+    def test_admin_has_no_audience_filter(self):
+        from app.ai.retriever import build_payload_filter
+        from app.services.rbac import ScopeContext
+
+        flt = build_payload_filter(ScopeContext(scope=5))
+        self.assertEqual(list(flt.must or []), [])
+
+    def test_student_sees_student_audience(self):
+        from app.ai.retriever import build_payload_filter
+        from app.services.rbac import ScopeContext
+
+        flt = build_payload_filter(ScopeContext(scope=1, user_id=1))
+        cond = flt.must[0]
+        self.assertEqual(cond.key, "audience")
+        self.assertEqual(sorted(cond.match.any), ["all", "student"])
+
+    def test_teacher_sees_teacher_audience(self):
+        from app.ai.retriever import build_payload_filter
+        from app.services.rbac import ScopeContext
+
+        flt = build_payload_filter(ScopeContext(scope=3, college_id=1))
+        cond = flt.must[0]
+        self.assertEqual(sorted(cond.match.any), ["all", "teacher"])
+
+    def test_dorm_manager_scoped_by_building_without_audience(self):
+        from app.ai.retriever import build_payload_filter
+        from app.services.rbac import ScopeContext
+
+        flt = build_payload_filter(ScopeContext(scope=4, building_ids=[7]))
+        self.assertEqual(list(flt.must or []), [])  # 宿管不限受众
+        self.assertEqual(len(flt.should or []), 2)  # 楼栋命中 或 全校通用
+
+
+class UtilityPricingTests(unittest.TestCase):
+    """阶梯计费口径（B06）：累进分段 + 免费额度取第一档。"""
+
+    @staticmethod
+    def _price(tier_start, tier_end, unit_price, free_quota=0):
+        from types import SimpleNamespace
+
+        return SimpleNamespace(
+            tier_start=tier_start,
+            tier_end=tier_end,
+            unit_price=unit_price,
+            free_quota=free_quota,
+        )
+
+    def test_no_price_configured_charges_nothing(self):
+        from decimal import Decimal
+
+        from app.services.utility import _calc_tiered
+
+        free, fee = _calc_tiered(Decimal("300"), [])
+        self.assertEqual((free, fee), (Decimal("0.00"), Decimal("0.00")))
+
+    def test_single_tier_keeps_legacy_behaviour(self):
+        """只配一档时，结果必须与旧实现（免费额度 + 单一单价）一致。"""
+        from decimal import Decimal
+
+        from app.services.utility import _calc_tiered
+
+        free, fee = _calc_tiered(Decimal("300"), [self._price(0, None, "0.5000", "20.00")])
+        self.assertEqual(free, Decimal("20.00"))
+        self.assertEqual(fee, Decimal("140.00"))  # (300 - 20) * 0.5
+
+    def test_usage_below_quota_is_free(self):
+        from decimal import Decimal
+
+        from app.services.utility import _calc_tiered
+
+        free, fee = _calc_tiered(Decimal("10"), [self._price(0, None, "0.5000", "20.00")])
+        self.assertEqual((free, fee), (Decimal("10.00"), Decimal("0.00")))
+
+    def test_multi_tier_is_progressive(self):
+        """300 度、免费 20 度：0-200 段 0.5 元、200-400 段 0.6 元 → 100 + 48。"""
+        from decimal import Decimal
+
+        from app.services.utility import _calc_tiered
+
+        prices = [
+            self._price(0, 200, "0.5000", "20.00"),
+            self._price(200, 400, "0.6000"),
+            self._price(400, None, "0.8000"),
+        ]
+        free, fee = _calc_tiered(Decimal("300"), prices)
+        self.assertEqual(free, Decimal("20.00"))
+        self.assertEqual(fee, Decimal("148.00"))
+
+    def test_top_tier_takes_the_rest(self):
+        """500 度：100 + 120 + (500-20-400)*0.8 = 284。"""
+        from decimal import Decimal
+
+        from app.services.utility import _calc_tiered
+
+        prices = [
+            self._price(0, 200, "0.5000", "20.00"),
+            self._price(200, 400, "0.6000"),
+            self._price(400, None, "0.8000"),
+        ]
+        _, fee = _calc_tiered(Decimal("500"), prices)
+        self.assertEqual(fee, Decimal("284.00"))
 
 
 if __name__ == "__main__":
