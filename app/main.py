@@ -23,6 +23,7 @@ from app.core.config import settings
 from app.core.envelope import EnvelopeRoute
 from app.core.exceptions import BizException, ErrCode
 from app.core.response import R, TRACE_ID
+from app.ai.memory import close_checkpointer, init_checkpointer
 from app.db.redis import redis
 from app.db.session import engine
 from app.ws.manager import manager as ws_manager
@@ -53,9 +54,16 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         print("❌ WebSocket 广播监听启动失败:", e)
 
+    # 初始化 AI 对话记忆 checkpointer（Redis 持久化；失败回退内存版）
+    try:
+        await init_checkpointer()
+    except Exception as e:
+        print("❌ AI checkpointer 初始化异常（已回退内存版）:", e)
+
     yield  # 应用运行期
 
     # 关闭：释放资源
+    await close_checkpointer()
     await ws_manager.stop()
     await redis.aclose()
     await engine.dispose()

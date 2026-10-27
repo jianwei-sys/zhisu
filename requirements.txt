@@ -34,6 +34,8 @@ langchain-openai==1.7.2
 langchain-ollama==1.1.0
 langgraph==1.2.16
 langgraph-checkpoint==4.3.0
+# AI 对话记忆持久化（RedisSaver 需 Redis 带 RediSearch 模块 → 用 redis-stack 镜像）
+langgraph-checkpoint-redis==0.5.2
 langchain-qdrant==1.1.0
 qdrant-client==1.19.1
 ollama==0.6.3
