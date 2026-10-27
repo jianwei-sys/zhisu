@@ -1,3 +1,5 @@
+from datetime import date
+
 from fastapi import HTTPException
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -100,6 +102,44 @@ async def update_building(
     return building
 
 
+async def _sync_beds(db: AsyncSession, room: DormRoom) -> None:
+    """按房间 bed_total 补齐或回收 dorm_bed 记录。
+
+    房间只声明床位数、不自动生成床位行时，入住流程无床可选，故在房间
+    新增/修改后调用本函数对齐。缩减床位数时若仍有在住记录则拒绝。
+    """
+    beds = list((await db.scalars(
+        select(DormBed)
+        .where(DormBed.room_id == room.id, DormBed.is_deleted.is_(False))
+        .order_by(DormBed.id)
+    )).all())
+    target = max(0, int(room.bed_total or 0))
+    if len(beds) < target:
+        existing_nos = {bed.bed_no for bed in beds}
+        for index in range(1, target + 1):
+            bed_no = str(index)
+            if bed_no in existing_nos:
+                continue
+            db.add(DormBed(room_id=room.id, bed_no=bed_no, status=1))
+        await db.flush()
+        return
+    if len(beds) > target:
+        active = await db.scalar(
+            select(func.count()).select_from(DormAssignment).where(
+                DormAssignment.room_id == room.id,
+                DormAssignment.status == 1,
+                DormAssignment.is_deleted.is_(False),
+            )
+        )
+        if target < (active or 0):
+            raise HTTPException(400, "床位总数不能小于当前在住人数")
+        for bed in beds[target:]:
+            if bed.status == 2 or bed.student_id is not None:
+                raise HTTPException(400, "待缩减的床位仍被占用")
+            bed.is_deleted = True
+        await db.flush()
+
+
 async def _recalc_building_stats(db: AsyncSession, building_id: int | None) -> None:
     """基于当前未删除数据重算楼栋的房间数/床位数/空闲床位数。"""
     if building_id is None:
@@ -188,6 +228,7 @@ async def create_room(db: AsyncSession, req, scope: ScopeContext) -> DormRoom:
     except IntegrityError as exc:
         await db.rollback()
         raise HTTPException(409, "该楼栋的房间号已存在") from exc
+    await _sync_beds(db, room)
     await _recalc_building_stats(db, req.building_id)
     await _commit_or_conflict(db, "该楼栋的房间号已存在")
     await db.refresh(room)
@@ -227,6 +268,8 @@ async def update_room(db: AsyncSession, room_id: int, req, scope: ScopeContext) 
     except IntegrityError as exc:
         await db.rollback()
         raise HTTPException(409, "该楼栋的房间号已存在") from exc
+    if "bed_total" in data:
+        await _sync_beds(db, room)
     await _recalc_building_stats(db, room.building_id)
     if room.building_id != old_building_id:
         await _recalc_building_stats(db, old_building_id)

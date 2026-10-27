@@ -1,3 +1,4 @@
+from datetime import date
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -9,6 +10,9 @@ GenderType = Literal[0, 1, 2]
 BuildingStatus = Literal[0, 1]
 RoomType = Literal[2, 4, 6, 8]
 RoomStatus = Literal[1, 2, 3, 4]
+BedStatus = Literal[1, 2, 3, 4]
+AssignType = Literal[1, 2, 3]
+AssignStatus = Literal[1, 2, 3]
 
 
 class DormBuildingOut(BaseModel):
@@ -85,3 +89,52 @@ class DormRoomUpdate(BaseModel):
     has_aircon: bool | None = None
     has_bathroom: bool | None = None
     remark: Annotated[str, Field(max_length=255)] | None = None
+
+
+class DormBedOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    room_id: int
+    bed_no: str
+    status: int
+    student_id: int | None
+    remark: str | None
+
+
+class DormAssignmentOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    student_id: int
+    building_id: int
+    room_id: int
+    bed_id: int
+    assign_type: int
+    check_in_date: date
+    check_out_date: date | None
+    status: int
+    operator_id: int | None
+    remark: str | None
+
+
+class DormAssignmentCreate(BaseModel):
+    student_id: PositiveId
+    bed_id: PositiveId
+    assign_type: AssignType = 1
+    check_in_date: date | None = None
+    source_ticket_id: PositiveId | None = None
+    remark: Annotated[str, Field(max_length=500)] | None = None
+
+
+class DormAssignmentTransfer(BaseModel):
+    """调宿：换到另一张床位，原记录按退宿归档，新记录 assign_type 固定为 2。"""
+
+    bed_id: PositiveId
+    check_in_date: date | None = None
+    remark: Annotated[str, Field(max_length=500)] | None = None
+
+
+class DormCheckoutReq(BaseModel):
+    check_out_date: date | None = None
+    remark: Annotated[str, Field(max_length=500)] | None = None

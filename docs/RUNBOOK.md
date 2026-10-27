@@ -24,16 +24,26 @@ cp .env.example .env
 
 ## 三、数据库迁移（重要）
 
-迁移基线 `0001_initial` 为空（表已存在），**禁止盲跑 `alembic revision --autogenerate`**。
-新增列请使用已手写的迁移：
+`0001_initial` 已从空基线改为**真实 DDL 基线**：内含 38 张表的 `CREATE TABLE`，可以直接把空库建起来。
+它刻意不含 `sys_user.perms_hash`，该列由 `0002_perms_hash` 追加，保证全新库按 0001 → 0002 升级后与线上结构一致。
+
+**全新空库**
 
 ```bash
-# 首次：把当前库标记为已处于基线版本（已在基线之上的库跳过）
-alembic upgrade 0001_initial
-
-# 应用权限快照列（P0-2b perms_hash 即时失效所需）
-alembic upgrade 0002_perms_hash
+alembic upgrade head        # 0001 建表 + 0002 加列
 ```
+
+**已有历史库（表已存在，必须走 stamp）**
+
+```bash
+alembic stamp head          # 只写版本号，不执行任何 DDL
+```
+
+> 本机 `zhisu` 库当前**没有 `alembic_version` 表**（历史上被 `sync_schema` 重建过），
+> 请先执行 `alembic stamp head` 标记到 `0002_perms_hash`，之后才能安全用 `alembic upgrade head`；
+> 否则新基线会因表已存在而报错。
+
+**新增表/列**：手写迁移并人工 review，**禁止盲跑 `alembic revision --autogenerate`**。
 
 > 存量用户 `perms_hash` 为 NULL，登录/鉴权比对时会跳过，不影响旧 token；首次登录后自动写入。
 

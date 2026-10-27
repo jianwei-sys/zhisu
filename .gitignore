@@ -40,3 +40,4 @@ Thumbs.db
 
 # 本地回退快照（改动前的文件备份，不入库）
 .workbuddy/backups/
+.workbuddy/memory/

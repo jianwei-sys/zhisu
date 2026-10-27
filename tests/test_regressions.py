@@ -8,6 +8,7 @@ from pydantic import ValidationError
 from app.api.v1.rbac import assign_perm_to_role, assign_role_to_user
 from app.core.exceptions import BizException
 from app.models.base import Base
+from app.models.dorm import DormBed
 from app.models.system import SysUser
 from app.schemas.auth import LoginReq
 from app.schemas.dorm import DormBuildingCreate, DormRoomCreate, DormRoomUpdate
@@ -111,6 +112,8 @@ class DormRegressionTests(unittest.IsolatedAsyncioTestCase):
         db.flush = AsyncMock()
         db.commit = AsyncMock()
         db.refresh = AsyncMock()
+        # 新建房间时 _sync_beds 会先查该房间已有床位，这里模拟「一张都没有」
+        db.scalars = AsyncMock(return_value=MagicMock(all=lambda: []))
         request = DormRoomCreate(building_id=1, room_no="101", bed_total=4)
 
         with (
@@ -119,9 +122,15 @@ class DormRegressionTests(unittest.IsolatedAsyncioTestCase):
         ):
             await create_room(db, request, ScopeContext(scope=5))
 
-        db.flush.assert_awaited_once()
+        # 房间落库 + 床位补齐各 flush 一次，但对外只提交一次
+        db.flush.assert_awaited()
         db.commit.assert_awaited_once()
         recalc.assert_awaited_once_with(db, 1)
+        # 床位数 4 应自动物化出 4 条 dorm_bed
+        created_beds = [
+            call.args[0] for call in db.add.call_args_list if isinstance(call.args[0], DormBed)
+        ]
+        self.assertEqual(len(created_beds), 4)
 
 
 class SchemaRegressionTests(unittest.TestCase):
@@ -152,6 +161,26 @@ class SchemaRegressionTests(unittest.TestCase):
         import app.models  # noqa: F401
 
         self.assertEqual(len(Base.metadata.tables), 38)
+
+
+class AiThreadScopeTests(unittest.TestCase):
+    """AI 会话必须按用户命名空间隔离，否则可读写他人对话（B01）。"""
+
+    def test_thread_id_is_namespaced_by_user(self):
+        from app.api.v1.ai import _thread_config
+
+        alice = SysUser(id=1, username="alice", password_hash="h", status=1)
+        bob = SysUser(id=2, username="bob", password_hash="h", status=1)
+
+        self.assertEqual(
+            _thread_config(alice, "same-session")["configurable"]["thread_id"],
+            "user:1:same-session",
+        )
+        # 同一个 session_id 落到不同用户命名空间，互不可见
+        self.assertNotEqual(
+            _thread_config(alice, "same-session")["configurable"]["thread_id"],
+            _thread_config(bob, "same-session")["configurable"]["thread_id"],
+        )
 
 
 if __name__ == "__main__":

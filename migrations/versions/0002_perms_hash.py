@@ -24,7 +24,7 @@ def upgrade() -> None:
             "perms_hash",
             sa.String(length=64),
             nullable=True,
-            comment="权限快照哈希，用于令牌即时失效",
+            comment="权限快照哈希，用于令牌即时失效（P0-2b）",
         ),
     )
 

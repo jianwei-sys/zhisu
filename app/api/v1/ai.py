@@ -9,6 +9,7 @@ import json
 import uuid
 
 from app.core.envelope import EnvelopeRoute
+from app.core.exceptions import BizException, ErrCode
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
@@ -72,6 +73,16 @@ def _chunk_ids(context) -> list[str]:
     return ids
 
 
+def _thread_config(user: SysUser, session_id: str) -> dict:
+    """会话键按用户命名空间隔离，返回 checkpointer 用的 config。
+
+    客户端传入的 session_id 只作为「当前用户空间内的子键」，拼成
+    user:{uid}:{session_id} 后才交给 checkpointer。这样即便请求体里塞了别人的
+    session_id，也只会落在自己的命名空间：既读不到他人对话，也写不进他人会话。
+    """
+    return {"configurable": {"thread_id": f"user:{user.id}:{session_id}"}}
+
+
 @router.post("/chat")
 async def chat(
     req: ChatReq,
@@ -83,7 +94,7 @@ async def chat(
     graph = build_graph()
     result = await graph.ainvoke(
         _initial_state(req.question, scope, sess),
-        {"configurable": {"thread_id": sess}},
+        _thread_config(user, sess),
     )
     answer = result.get("answer") or result["messages"][-1].content
     context = result.get("reranked") or result.get("context", [])
@@ -104,7 +115,7 @@ async def chat_stream(
     scope = await resolve_data_scope(user, db)
     sess = req.session_id or str(uuid.uuid4())
     graph = build_graph()
-    config = {"configurable": {"thread_id": sess}}
+    config = _thread_config(user, sess)
 
     async def event_gen():
         try:
@@ -170,9 +181,16 @@ async def session_history(
     session_id: str,
     user: SysUser = Depends(require_permissions("kb:read")),
 ):
+    """查询指定会话的历史。
+
+    只读当前用户命名空间下的 thread（user:{uid}:{session_id}），
+    因此传入他人 session_id 也不会命中对方会话，直接 404。
+    """
     graph = build_graph()
-    state = await graph.aget_state({"configurable": {"thread_id": session_id}})
+    state = await graph.aget_state(_thread_config(user, session_id))
     messages = state.values.get("messages", []) if state else []
+    if not messages:
+        raise BizException(ErrCode.NOT_FOUND, "会话不存在", http_status=404)
     return {
         "session_id": session_id,
         "messages": [{"type": m.type, "content": m.content} for m in messages],

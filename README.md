@@ -181,8 +181,11 @@ ORM 模型位于 `app/models/`，按**业务域**划分为 9 个文件（外加 
 
 所有表统一继承 `app/models/base.py` 的 `Base`，并混用审计 Mixin（`CreateMixin` / `UpdateMixin` / `TimestampMixin` / `SoftDeleteMixin`），即每张表默认带 `create_by` / `create_time` / `update_by` / `update_time` / `is_deleted` 等审计字段，并采用逻辑删除。
 
-> **数据库初始化状态**：现有 38 张表早于迁移基线建立，`0001_initial` 仅用于标记历史库。当前 ORM 与历史库仍存在索引、外键和字段差异；新库初始化与后续迁移必须先完成人工结构对齐，不能直接执行自动生成结果。
-> 已补手写迁移 `0002_perms_hash`（给 `sys_user` 加权限快照列，支撑令牌即时失效），执行 `alembic upgrade 0002_perms_hash` 即可，无需 autogenerate。详见 `docs/RUNBOOK.md`。
+> **数据库初始化**：`0001_initial` 已是**真实 DDL 基线**（38 张表的 `CREATE TABLE`，从现有库导出并人工核对），
+> 空库直接 `alembic upgrade head` 即可建全；`sys_user.perms_hash` 由 `0002_perms_hash` 追加。
+> 已有历史库务必先 `alembic stamp head` 把版本号对齐，否则新基线会因表已存在而失败。
+> 实测校验：空库执行 0001 → 0002 后与线上库的列、索引、外键零差异（除 `alembic_version` 本身）。
+> 后续新增表/列仍须手写迁移并人工 review，**禁止盲跑 `alembic revision --autogenerate`**。详见 `docs/RUNBOOK.md`。
 
 ## 认证设计
 
@@ -239,7 +242,8 @@ api/  (路由) → services/ (业务) → repositories/ (数据访问) → model
 - [x] WebSocket **Redis Pub/Sub 多实例互通 + 离线补推 + 心跳**（`/api/v1/ws?token=&topic=user:{uid}|ticket:{id}`）
 - [x] 部署编排（`docker-compose.yml` 已含 mysql/redis/backend/nginx + qdrant/ollama）
 - [x] 测试矩阵补强（`test_regressions` 9 例 + `test_integration_auth` 8 例 + `test_integration_ws` 3 例 + `test_sse_smoke` 1 例，共 21 例）
-- [ ] 迁移基线与历史库结构对齐（禁止盲跑 autogenerate）
+- [x] 迁移基线改为真实 DDL（空库一键建全；历史库 `alembic stamp head` 对齐；仍禁止盲跑 autogenerate）
+- [x] 宿舍住宿主线：床位自动生成、入住 / 调宿 / 退宿与住宿分配查询
 - [ ] 前端 React 对接（独立仓库）
 
 > **已知偏离与修复清单**：认证安全细节、统一响应契约、部署编排等的偏差与修复方案，见
