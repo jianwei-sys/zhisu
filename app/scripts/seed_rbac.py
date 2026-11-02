@@ -30,7 +30,8 @@ DEFAULT_PERMISSIONS = (
     ("dorm:assignment:manage", "管理住宿分配", "dorm"),
     ("ticket:read", "查看工单", "ticket"),
     ("ticket:approve", "审批工单", "ticket"),
-    ("ticket:manage", "管理工单", "ticket"),
+    ("ticket:manage", "管理工单（派单/完工/删除）", "ticket"),
+    ("ticket:create", "提交报修", "ticket"),
     ("utility:read", "查看水电数据", "utility"),
     ("utility:manage", "管理水电表/抄表/账单/缴费/单价", "utility"),
     ("msg:read", "查看消息", "msg"),
@@ -57,6 +58,7 @@ DORM_MANAGER_PERMISSIONS = {
     "ticket:read",
     "ticket:approve",
     "ticket:manage",
+    "ticket:create",
     "utility:read",
     "utility:manage",
     "msg:read",
@@ -67,10 +69,20 @@ DORM_MANAGER_PERMISSIONS = {
 }
 
 # 普通角色的最小权限集合（规格 §9 动态验收依赖：student01/teacher01 需能访问对应接口）
+# 学生端实际用到的接口：我要报修（ticket:create/read）、消息中心（msg:read/send）、
+# 我的账单（utility:read）、我的宿舍（dorm:building:read + dorm:room:read）、知识库问答（kb:read）。
+# 缺任何一条都会让学生端整块功能 403，且重跑本脚本会把手工补的权限覆盖回去。
 STUDENT_PERMISSIONS = {
     "student:read",
     "student:write",
     "kb:read",
+    "ticket:create",
+    "ticket:read",
+    "msg:read",
+    "msg:send",
+    "utility:read",
+    "dorm:building:read",
+    "dorm:room:read",
 }
 TEACHER_PERMISSIONS = {
     "student:read",
@@ -79,6 +91,10 @@ TEACHER_PERMISSIONS = {
     "class:read",
     "college:read",
     "kb:read",
+    "ticket:create",
+    "ticket:read",
+    "msg:read",
+    "msg:send",
 }
 ROLE_PERMISSIONS = {
     "student": STUDENT_PERMISSIONS,

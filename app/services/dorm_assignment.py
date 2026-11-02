@@ -9,7 +9,7 @@ from fastapi import HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.dorm import DormAssignment, DormBed, DormRoom
+from app.models.dorm import DormAssignment, DormBed, DormBuilding, DormRoom
 from app.models.system import SysUser
 from app.services.dorm import (
     _check_building_scope,
@@ -136,7 +136,11 @@ async def list_assignments(
 
 
 async def get_my_assignment(db: AsyncSession, user_id: int) -> DormAssignment:
-    """查询当前用户的在住记录（学生端“我的宿舍”）。"""
+    """查询当前用户的在住记录（学生端“我的宿舍”）。
+
+    顺带把楼栋名 / 房间号 / 床位号查出来挂到实例上。学生端拿不到房间详情
+    （scope=1 只放行自己在住那间），如果只回 id，前端只能显示「#1 房间」。
+    """
     assignment = (
         await db.scalars(
             select(DormAssignment)
@@ -151,6 +155,16 @@ async def get_my_assignment(db: AsyncSession, user_id: int) -> DormAssignment:
     ).first()
     if not assignment:
         raise HTTPException(404, "暂无在住记录")
+
+    assignment.building_name = await db.scalar(
+        select(DormBuilding.building_name).where(DormBuilding.id == assignment.building_id)
+    )
+    assignment.room_no = await db.scalar(
+        select(DormRoom.room_no).where(DormRoom.id == assignment.room_id)
+    )
+    assignment.bed_no = await db.scalar(
+        select(DormBed.bed_no).where(DormBed.id == assignment.bed_id)
+    )
     return assignment
 
 

@@ -24,21 +24,57 @@ def _money(value) -> Decimal:
 
 
 def _util_scope_where(stmt, room_id_col, scope: ScopeContext):
+    """按数据范围过滤水电域查询。
+
+    已实现：scope 5 全校、4 楼栋、1 本人（限当前在住房间）。
+    scope 2/3（本班 / 本院）在水电域没有房间级归属路径，保持恒假，
+    也就是返回空列表而不是 403——前端应据此显示空态。
+
+    注意 room_id_col 可能是不同表的列，必须按「表 + 列名」分派：
+    UtilBill.building_id 与 UtilPayment.bill_id 都是「指向账单」的列，但
+    UtilPayment.bill_id.class_ 是 UtilPayment 而不是 UtilBill，早先按 class_ 判断
+    会把 bill_id 当成房间/楼栋集合去比，导致楼栋范围的缴费记录查成空。
+    """
+    col_key = getattr(room_id_col, "key", "") if room_id_col is not None else ""
+    col_owner = getattr(room_id_col, "class_", None)
+
     if scope.scope == 5:
         return stmt
+
+    if scope.scope == 1:
+        if room_id_col is None:
+            return stmt
+        room_ids = scope.room_ids or []
+        if not room_ids:
+            return stmt.where(false())
+        if col_owner is DormRoom:
+            return stmt.where(room_id_col.in_(room_ids))
+        if col_owner is UtilBill and col_key == "building_id":
+            # 账单按房间归属，用 room_id 落到本人房间集合
+            return stmt.where(UtilBill.room_id.in_(room_ids))
+        if col_owner is UtilPayment and col_key == "bill_id":
+            return stmt.where(exists(select(UtilBill.id).where(
+                UtilBill.id == room_id_col,
+                UtilBill.room_id.in_(room_ids),
+                UtilBill.is_deleted.is_(False),
+            )))
+        return stmt.where(room_id_col.in_(room_ids))  # 表计 / 抄表的 room_id 列
+
     if scope.scope != 4:
         return stmt.where(false())
+
     building_ids = scope.building_ids or [-1]
     if room_id_col is None:
         return stmt
-    if room_id_col.class_ is DormRoom:
+    if col_owner is DormRoom:
         return stmt.where(DormRoom.building_id.in_(building_ids))
-    if room_id_col.class_ is UtilBill:
+    if col_owner is UtilBill and col_key == "building_id":
         return stmt.where(room_id_col.in_(building_ids))
-    if room_id_col.class_ is UtilPayment:
+    if col_owner is UtilPayment and col_key == "bill_id":
         return stmt.where(exists(select(UtilBill.id).where(
             UtilBill.id == room_id_col,
             UtilBill.building_id.in_(building_ids),
+            UtilBill.is_deleted.is_(False),
         )))
     return stmt.where(exists(select(DormRoom.id).where(
         DormRoom.id == room_id_col,

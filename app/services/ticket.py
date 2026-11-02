@@ -10,7 +10,7 @@ from app.models.org import StudentProfile
 from app.models.dorm import DormBuilding
 from app.models.system import SysUser
 from app.models.ticket import Ticket, TicketFlow
-from app.services.rbac import ScopeContext
+from app.services.rbac import ScopeContext, get_user_permission_codes
 from app.ws.manager import manager
 
 _log = logging.getLogger(__name__)
@@ -122,6 +122,12 @@ async def transition(db, ticket_id, req, scope, user, action):
     ticket = await _get(db, ticket_id, scope)
     if req.version != ticket.version:
         raise HTTPException(409, "工单已被他人修改，请刷新后重试")
+    if action == "cancel":
+        # 撤销改用 ticket:create（学生也能用），因此服务层补一道归属校验：
+        # 没有 ticket:manage 的人只能撤销本人提交的工单。
+        codes = await get_user_permission_codes(user.id, db)
+        if codes != {"*"} and "ticket:manage" not in codes and ticket.applicant_id != user.id:
+            raise HTTPException(403, "只能撤销本人提交的报修")
     transitions = {"approve": (1, 2), "reject": (1, 3), "dispatch": (2, 2), "complete": (2, 4), "cancel": (None, 5)}
     expected, target = transitions[action]
     if ticket.status in TERMINAL or (expected is not None and ticket.status != expected):

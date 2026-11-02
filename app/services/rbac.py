@@ -75,13 +75,18 @@ async def recompute_user_perms_hash(user_id: int, db: AsyncSession) -> None:
 
 @dataclass
 class ScopeContext:
-    """当前用户的数据可见范围，供业务查询构造过滤条件。"""
+    """当前用户的数据可见范围，供业务查询构造过滤条件。
+
+    room_ids 只在 scope=1（本人范围）时填充，取「当前在住」的房间主键。
+    学生端的账单、房间详情这类按房间归属的查询需要它，否则 scope=1 只能恒假。
+    """
 
     scope: int
     user_id: int | None = None
     class_id: int | None = None
     college_id: int | None = None
     building_ids: list[int] = field(default_factory=list)
+    room_ids: list[int] = field(default_factory=list)
 
 
 async def _get_user_with_roles(user_id: int, db: AsyncSession) -> SysUser | None:
@@ -165,6 +170,20 @@ async def get_user_scope(user: SysUser, db: AsyncSession) -> int:
     return max(scopes, default=1)
 
 
+async def _active_room_ids(db: AsyncSession, user_id: int) -> list[int]:
+    """当前用户在住（status=1）的房间主键，供 scope=1 的房间级查询使用。"""
+    stmt = (
+        select(DormAssignment.room_id)
+        .where(
+            DormAssignment.student_id == user_id,
+            DormAssignment.status == 1,
+            DormAssignment.is_deleted.is_(False),
+        )
+        .distinct()
+    )
+    return sorted(set((await db.scalars(stmt)).all()))
+
+
 async def resolve_data_scope(user: SysUser, db: AsyncSession) -> ScopeContext:
     """把角色数据范围解析为业务层可直接消费的范围上下文。"""
     scope = await get_user_scope(user, db)
@@ -195,7 +214,7 @@ async def resolve_data_scope(user: SysUser, db: AsyncSession) -> ScopeContext:
         if building_ids:
             return ScopeContext(scope=scope, building_ids=sorted(building_ids))
         logger.warning("用户 %s 无可解析的楼栋范围，已退化为本人范围", user.id)
-        return ScopeContext(scope=1, user_id=user.id)
+        return ScopeContext(scope=1, user_id=user.id, room_ids=await _active_room_ids(db, user.id))
 
     if scope in (2, 3):
         student_stmt = select(StudentProfile).where(
@@ -219,9 +238,9 @@ async def resolve_data_scope(user: SysUser, db: AsyncSession) -> ScopeContext:
             return ScopeContext(scope=scope, college_id=teacher.college_id)
 
         logger.warning("用户 %s 无可解析的班级或学院范围，已退化为本人范围", user.id)
-        return ScopeContext(scope=1, user_id=user.id)
+        return ScopeContext(scope=1, user_id=user.id, room_ids=await _active_room_ids(db, user.id))
 
-    return ScopeContext(scope=1, user_id=user.id)
+    return ScopeContext(scope=1, user_id=user.id, room_ids=await _active_room_ids(db, user.id))
 
 
 def has_any(codes: set[str], required: tuple[str, ...]) -> bool:

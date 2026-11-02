@@ -116,6 +116,10 @@ class DormAssignmentOut(BaseModel):
     status: int
     operator_id: int | None
     remark: str | None
+    # 以下三项仅 /dorm/assignments/me 回填，便于学生端一次请求显示「1号楼 101 1号床」
+    building_name: str | None = None
+    room_no: str | None = None
+    bed_no: str | None = None
 
 
 class DormAssignmentCreate(BaseModel):

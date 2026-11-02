@@ -356,5 +356,93 @@ class UtilityPricingTests(unittest.TestCase):
         self.assertEqual(fee, Decimal("284.00"))
 
 
+class StudentScopeTests(unittest.TestCase):
+    """学生（scope=1）数据范围：水电与房间查询必须按在住房间放行，而不是恒空。"""
+
+    @staticmethod
+    def _sql(stmt) -> str:
+        return str(stmt.compile(compile_kwargs={"literal_binds": True})).lower()
+
+    def test_bills_use_own_rooms_when_student(self):
+        from sqlalchemy import select
+
+        from app.models.utility import UtilBill
+        from app.services.rbac import ScopeContext
+        from app.services.utility import _util_scope_where
+
+        stmt = _util_scope_where(
+            select(UtilBill), UtilBill.building_id, ScopeContext(scope=1, user_id=7, room_ids=[5])
+        )
+        sql = self._sql(stmt)
+        self.assertIn("util_bill.room_id in (5)", sql)
+        self.assertNotIn("false", sql)
+
+    def test_payments_go_through_bill_room(self):
+        from sqlalchemy import select
+
+        from app.models.utility import UtilPayment
+        from app.services.rbac import ScopeContext
+        from app.services.utility import _util_scope_where
+
+        stmt = _util_scope_where(
+            select(UtilPayment), UtilPayment.bill_id, ScopeContext(scope=1, user_id=7, room_ids=[5])
+        )
+        sql = self._sql(stmt)
+        # 必须走 EXISTS 关联账单，而不是把 bill_id 直接跟房间集合比
+        self.assertIn("exists", sql)
+        self.assertIn("util_bill.room_id in (5)", sql)
+
+    def test_student_without_assignment_sees_nothing(self):
+        from sqlalchemy import select
+
+        from app.models.utility import UtilBill
+        from app.services.rbac import ScopeContext
+        from app.services.utility import _util_scope_where
+
+        sql = self._sql(
+            _util_scope_where(
+                select(UtilBill), UtilBill.building_id, ScopeContext(scope=1, user_id=7)
+            )
+        )
+        self.assertIn("false", sql)
+
+    def test_class_and_college_scope_still_empty(self):
+        from sqlalchemy import select
+
+        from app.models.utility import UtilBill
+        from app.services.rbac import ScopeContext
+        from app.services.utility import _util_scope_where
+
+        for scope in (2, 3):
+            sql = self._sql(
+                _util_scope_where(
+                    select(UtilBill), UtilBill.building_id, ScopeContext(scope=scope, user_id=7)
+                )
+            )
+            self.assertIn("false", sql, f"scope={scope} 应保持恒假")
+
+    def test_room_scope4_uses_building_ids(self):
+        from sqlalchemy import select
+
+        from app.models.dorm import DormRoom
+        from app.services.rbac import ScopeContext
+        from app.services.utility import _util_scope_where
+
+        sql = self._sql(
+            _util_scope_where(
+                select(DormRoom), DormRoom.id, ScopeContext(scope=4, building_ids=[3])
+            )
+        )
+        self.assertIn("dorm_room.building_id in (3)", sql)
+
+    def test_assignment_out_exposes_room_names(self):
+        from app.schemas.dorm import DormAssignmentOut
+
+        fields = DormAssignmentOut.model_fields
+        for name in ("building_name", "room_no", "bed_no"):
+            self.assertIn(name, fields)
+            self.assertIsNone(fields[name].default)
+
+
 if __name__ == "__main__":
     unittest.main()

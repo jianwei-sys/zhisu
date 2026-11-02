@@ -13,7 +13,7 @@ router = APIRouter(prefix="/tickets", tags=["tickets"], route_class=EnvelopeRout
 
 
 @router.post("", response_model=TicketOut)
-async def create_ticket(req: TicketCreate, user: SysUser = Depends(require_permissions("ticket:manage")), db: AsyncSession = Depends(get_db)):
+async def create_ticket(req: TicketCreate, user: SysUser = Depends(require_permissions("ticket:create")), db: AsyncSession = Depends(get_db)):
     scope = await resolve_data_scope(user, db)
     return await ticket_svc.create_ticket(db, req, user, scope)
 
@@ -55,7 +55,7 @@ router.add_api_route("/{ticket_id}/approve", _transition("approve", "approve", "
 router.add_api_route("/{ticket_id}/reject", _transition("reject", "reject", "ticket:approve"), methods=["POST"], response_model=TicketOut)
 router.add_api_route("/{ticket_id}/dispatch", _transition("dispatch", "dispatch", "ticket:manage"), methods=["POST"], response_model=TicketOut)
 router.add_api_route("/{ticket_id}/complete", _transition("complete", "complete", "ticket:manage"), methods=["POST"], response_model=TicketOut)
-router.add_api_route("/{ticket_id}/cancel", _transition("cancel", "cancel", "ticket:manage"), methods=["POST"], response_model=TicketOut)
+router.add_api_route("/{ticket_id}/cancel", _transition("cancel", "cancel", "ticket:create"), methods=["POST"], response_model=TicketOut)
 
 
 @router.get("/{ticket_id}/flows", response_model=list[TicketFlowOut])

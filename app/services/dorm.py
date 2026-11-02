@@ -192,6 +192,9 @@ async def list_rooms(
     stmt = select(DormRoom).where(DormRoom.is_deleted.is_(False))
     if scope.scope == 4 and scope.building_ids:
         stmt = stmt.where(DormRoom.building_id.in_(scope.building_ids))
+    elif scope.scope == 1:
+        # 本人范围只返回自己当前在住的那间，不放开整栋楼
+        stmt = stmt.where(DormRoom.id.in_(scope.room_ids or [-1]))
     elif scope.scope < 5:
         return []
     if building_id is not None:
@@ -201,7 +204,7 @@ async def list_rooms(
 
 
 async def get_room(db: AsyncSession, room_id: int, scope: ScopeContext) -> DormRoom:
-    """查询房间并校验数据范围（scope<5 时限定在本人/本楼栋范围内）。"""
+    """查询房间并校验数据范围（scope<5 时限定在本人房间或本楼栋范围内）。"""
     stmt = select(DormRoom).where(
         DormRoom.id == room_id,
         DormRoom.is_deleted.is_(False),
@@ -210,7 +213,11 @@ async def get_room(db: AsyncSession, room_id: int, scope: ScopeContext) -> DormR
     if not room:
         raise HTTPException(404, "房间不存在")
     if scope.scope < 5:
-        if not scope.building_ids or room.building_id not in scope.building_ids:
+        if scope.scope == 1:
+            # 学生只能看自己在住的房间
+            if room.id not in (scope.room_ids or []):
+                raise HTTPException(403, "无权访问该房间")
+        elif not scope.building_ids or room.building_id not in scope.building_ids:
             raise HTTPException(403, "无权访问该房间")
     return room
 
