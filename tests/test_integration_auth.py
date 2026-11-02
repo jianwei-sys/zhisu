@@ -356,6 +356,109 @@ class IntegrationAuthTests(unittest.TestCase):
                 self.assertIn("ticket:manage", r.json()["data"]["permissions"])
         run(go())
 
+    # —— TC-RBAC-02：权限目录可读（前端渲染勾选树的前提） —— #
+    def test_tc_rbac_02_permission_catalog(self):
+        async def go():
+            async with self._client() as c:
+                tok = (await c.post(
+                    f"{API}/auth/login",
+                    json={"username": "it_admin", "password": TEST_PASSWORD},
+                )).json()["data"]["access_token"]
+                h = {"Authorization": f"Bearer {tok}"}
+                r = await c.get(f"{API}/rbac/permissions", headers=h)
+                self.assertEqual(r.status_code, 200)
+                rows = r.json()["data"]
+                self.assertIsInstance(rows, list)
+                if rows:
+                    first = rows[0]
+                    for field in ("id", "perm_code", "perm_name", "module", "perm_type", "sort"):
+                        self.assertIn(field, first)
+                    # 按 module 过滤必须真的生效
+                    module = first["module"]
+                    filtered = await c.get(
+                        f"{API}/rbac/permissions", params={"module": module}, headers=h
+                    )
+                    self.assertEqual(filtered.status_code, 200)
+                    self.assertTrue(all(x["module"] == module for x in filtered.json()["data"]))
+        run(go())
+
+    # —— TC-RBAC-03：角色权限可回填，覆盖写入后读回一致 —— #
+    def test_tc_rbac_03_role_permission_roundtrip(self):
+        async def go():
+            async with self._client() as c:
+                tok = (await c.post(
+                    f"{API}/auth/login",
+                    json={"username": "it_admin", "password": TEST_PASSWORD},
+                )).json()["data"]["access_token"]
+                h = {"Authorization": f"Bearer {tok}"}
+                role_id = IDS["tester_role_id"]
+                before = await c.get(f"{API}/rbac/roles/{role_id}/permissions", headers=h)
+                self.assertEqual(before.status_code, 200)
+                original = before.json()["data"]["perm_ids"]
+                # 原样写回：验证覆盖接口与回读接口口径一致，且不改变实际绑定
+                wrote = await c.post(
+                    f"{API}/rbac/roles/{role_id}/permissions",
+                    json={"perm_ids": original},
+                    headers=h,
+                )
+                self.assertEqual(wrote.status_code, 200)
+                after = await c.get(f"{API}/rbac/roles/{role_id}/permissions", headers=h)
+                self.assertEqual(after.json()["data"]["perm_ids"], original)
+        run(go())
+
+    # —— TC-RBAC-04：用户检索（配角色选人，避免手填 user_id） —— #
+    def test_tc_rbac_04_list_users(self):
+        async def go():
+            async with self._client() as c:
+                tok = (await c.post(
+                    f"{API}/auth/login",
+                    json={"username": "it_admin", "password": TEST_PASSWORD},
+                )).json()["data"]["access_token"]
+                h = {"Authorization": f"Bearer {tok}"}
+                all_users = await c.get(f"{API}/rbac/users", headers=h)
+                self.assertEqual(all_users.status_code, 200)
+                self.assertTrue(all_users.json()["data"])
+                hit = await c.get(
+                    f"{API}/rbac/users", params={"keyword": "it_"}, headers=h
+                )
+                self.assertEqual(hit.status_code, 200)
+                self.assertTrue(all("it_" in x["username"] for x in hit.json()["data"]))
+                self.assertIn("real_name", hit.json()["data"][0])
+        run(go())
+
+    # —— TC-RBAC-05：用户角色可回填（覆盖语义，必须能读现状） —— #
+    def test_tc_rbac_05_user_role_roundtrip(self):
+        async def go():
+            async with self._client() as c:
+                tok = (await c.post(
+                    f"{API}/auth/login",
+                    json={"username": "it_admin", "password": TEST_PASSWORD},
+                )).json()["data"]["access_token"]
+                h = {"Authorization": f"Bearer {tok}"}
+                uid = IDS["tester_user_id"]
+                before = await c.get(f"{API}/rbac/users/{uid}/roles", headers=h)
+                self.assertEqual(before.status_code, 200)
+                original = before.json()["data"]["role_ids"]
+                try:
+                    # 换成 admin 角色，读回应能看到；再恢复原状
+                    wrote = await c.post(
+                        f"{API}/rbac/users/{uid}/roles",
+                        json={"role_ids": [IDS["admin_role_id"]]},
+                        headers=h,
+                    )
+                    self.assertEqual(wrote.status_code, 200)
+                    mid = await c.get(f"{API}/rbac/users/{uid}/roles", headers=h)
+                    self.assertEqual(mid.json()["data"]["role_ids"], [IDS["admin_role_id"]])
+                finally:
+                    await c.post(
+                        f"{API}/rbac/users/{uid}/roles",
+                        json={"role_ids": original},
+                        headers=h,
+                    )
+                restored = await c.get(f"{API}/rbac/users/{uid}/roles", headers=h)
+                self.assertEqual(restored.json()["data"]["role_ids"], original)
+        run(go())
+
     # —— TC-TICKET-01：有权限可创建工单 —— #
     def test_tc_ticket_01_create_with_permission(self):
         async def go():
