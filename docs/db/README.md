@@ -59,6 +59,33 @@ mysqldump -u zhisu -p --no-create-info --complete-insert `
 
 要用的话先把 `password_hash` 统一替换成一个已知口令的哈希，姓名改成「学生001」这类占位值。
 
+## 已脱敏演示数据（demo-data.sql，可提交）
+
+`demo-data.sql` 是**唯一**允许提交进仓库的带数据文件，由 `zhisu-full-20261102-rich.sql` 经脱敏脚本生成（脚本见备份包 `zhisu-backup-20261103/01-db/sanitize_demo.py`，属一次性工具，不进仓库）。
+
+脱敏规则：
+
+- 仅保留 `INSERT` 数据（`schema.sql` 负责建表），不含任何 `CREATE TABLE`；
+- `sys_user.password_hash` 全部替换为 `bcrypt('Zhisu@2026')` 的统一哈希，旧哈希无任何残留；
+- 剔除 `sys_login_log`（含登录 IP，演示无意义）；
+- 其余 25 张表的验收演示数据原样保留（姓名、学号、手机号均为占位假数据，非真实个人信息）。
+
+加载方式（先 schema.sql 建表，再灌数据）：
+
+```powershell
+mysql -u zhisu -p zhisu < docs\db\schema.sql
+mysql -u zhisu -p zhisu < docs\db\demo-data.sql
+```
+
+文件开头已 `SET FOREIGN_KEY_CHECKS=0`，结尾恢复为 1，因此表插入顺序不影响加载。
+
+演示账号（密码 `Zhisu@2026`）：
+
+- `it_admin` 管理员
+- `it_tester` 测试员
+
+注意：本文件是 data-only，必须与 `schema.sql` 配套使用；不要用它去覆盖已通过 Alembic 迁移建好的库（会主键冲突），仅用于从结构快照起步的演示环境。
+
 ## 更新 schema.sql
 
 表结构有变动（新增迁移）后重新导出：
@@ -68,4 +95,4 @@ mysqldump -u zhisu -p --no-data --skip-comments --set-gtid-purged=OFF `
   --default-character-set=utf8mb4 --databases zhisu > docs\db\schema.sql
 ```
 
-注意 `.gitignore` 目前只忽略 `*.db` 和 `*.sqlite3`，**不忽略 `*.sql`**。也就是说这个目录下的 `.sql` 都能被提交——放表示意的结构快照没问题，但别把带数据的 dump 也丢进来。
+注意 `.gitignore` 目前只忽略 `*.db` 和 `*.sqlite3`，**不忽略 `*.sql`**，所以这个目录下的 `.sql` 都会被提交——这正是 `schema.sql` 与 `demo-data.sql` 能随仓库走的原因。但**不要**把全量原始 dump（如 `zhisu-full-20261102-rich.sql` 这类含未脱敏密码哈希的）放进本目录或仓库，原始 dump 只留在桌面备份 zip 里。另外 `.env` 已被仓库根目录的 `.gitignore` 忽略，不会进仓库；回家请 `cp .env.example .env` 自建并改密码。

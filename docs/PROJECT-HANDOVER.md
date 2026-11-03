@@ -68,6 +68,13 @@ npm run build                                       # 前端类型 + 打包
 
 账号：`it_admin`（密码见后端 `.env` 的 `SEED_ADMIN_PASSWORD`）、`it_tester`。学生账号需要自己建（组织域页面可以建）。
 
+⚠️ 回家在一台新机器上重建，必看这四条：
+
+- **`.env` 不进仓库**（被 gitignore）。新机器上 `cp .env.example .env`，把 `MYSQL_PASSWORD`、`REDIS_DSN` 里的密码、`JWT_SECRET` 改成自己的，地址按本机改。`.env.example` 里 `OLLAMA_MODEL` 默认 `qwen2.5:7b`、`EMBED_MODEL` 默认 `nomic-embed-text`，模型名就照这个拉。
+- **Ollama 本地装（非容器）**，首次必须拉模型：`ollama pull qwen2.5:7b` 和 `ollama pull nomic-embed-text`，否则 AI 问答与向量入库会直接报错。
+- **数据库**：新建 `zhisu` 库后，先 `mysql ... < docs/db/schema.sql` 建表，再 `mysql ... < docs/db/demo-data.sql` 灌演示数据；或走 `alembic upgrade head`（二选一，别混）。`demo-data.sql` 是已脱敏的 data-only 文件，密码统一为 `bcrypt('Zhisu@2026')`，演示账号 `it_admin` / `it_tester`。
+- **Redis 必须是 `redis/redis-stack` 镜像**（含 RediSearch），普通 redis 会让 AI 记忆静默退化成内存版——启动日志出现 `✅ AI 对话记忆已切换为 AsyncRedisSaver` 才算正常。
+
 ---
 
 ## 3. 仓库与版本
@@ -173,6 +180,7 @@ docs/API.md + openapi.json 自动生成，勿手改
 - 账单挂在房间上（`util_bill.room_id`），不挂学生。学生能看账单是因为 `resolve_data_scope` 把他的在住房间填进 `room_ids`。
 - 所有删除都是软删除（`is_deleted`），列表默认过滤。**`sys_user_role` 与 `sys_role_permission` 是纯关联表，没有 `is_deleted` 列**，别在这两张表上写软删过滤（踩过，500）。
 - 建表两种方式，二选一不要混：`alembic upgrade head` 或导入 `docs/db/schema.sql`。已有库加迁移前若 `alembic_version` 缺失，先 `alembic stamp head`。
+- 仓库里只提交脱敏数据：`docs/db/schema.sql`（建表）+ `docs/db/demo-data.sql`（脱敏演示数据，密码已统一替换为 `bcrypt('Zhisu@2026')`）。全量原始 dump（含未脱敏密码哈希，如 `zhisu-full-20261102-rich.sql`）只放在桌面备份 zip 里，**不要**提交进仓库。
 
 ---
 
@@ -283,7 +291,7 @@ docs/API.md + openapi.json 自动生成，勿手改
 - 不要为了赶进度在前端造假数据或 mock 接口。接口没通就显示空态。
 - 不要绕过 `resolve_data_scope` 自己写权限判断，数据范围一旦分散实现必然漏。
 - 不要手改 `docs/API.md` 与 `openapi.json`，它们是生成物。
-- 不要把 `.env`、数据库 dump、`env.backend.txt` 提交到仓库。
+- 不要把 `.env`、`env.backend.txt`、以及未脱敏的全量数据库 dump 提交到仓库。已脱敏的 `docs/db/demo-data.sql` 除外。
 - 不要用 `git push -f` 覆盖远程历史。
 - 不要在生产配置里保留演示账号与默认口令。
 
